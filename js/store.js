@@ -13,8 +13,9 @@
 //   meta (optional, filled in by the GitHub Action in the data repository):
 //     { fetchedAt, title, description, site, author, date, lang, words,
 //       excerpt, kind, error,
-//       reflow: the text of a PDF for reading, { path, words, pages, at } or
-//               { error, attempts, at } }
+//       mobile: false for a page without a phone version (no viewport),
+//       reflow: the text for reading of a PDF or of such a page,
+//               { path, words, pages (PDFs only), at } or { error, attempts, at } }
 
 export const DOC_VERSION = 1;
 export const STORAGE_KEY = 'doczytania:v1';
@@ -164,16 +165,21 @@ export function readingMinutes(item) {
   return Number.isFinite(w) && w > 0 ? Math.max(1, Math.round(w / 220)) : null;
 }
 
-// The text of a PDF for reading in the app (from the Action), or null.
+// The text for reading in the app (from the Action), or null.
 export const textOf = (item) => (item.meta?.reflow?.path ? item.meta.reflow : null);
 
-// A PDF is waiting for its text: sent as a file, or a PDF link or arXiv,
-// with no text and no failed attempt yet.
-export function waitingForText(item) {
-  if (item.meta?.reflow) return false;
-  if (item.file) return true;
-  return /\.pdf$/i.test(safePath(item.url)) || /(^|\.)arxiv\.org$/.test(domainOf(item.url)) || item.meta?.kind === 'pdf';
+// What the Action makes a text for reading from: 'pdf' (a sent file, a PDF
+// link or arXiv), 'page' (a page without a phone version) or null.
+export function textSource(item) {
+  if (item.file) return 'pdf';
+  const m = item.meta;
+  if (/\.pdf$/i.test(safePath(item.url)) || /(^|\.)arxiv\.org$/.test(domainOf(item.url)) || m?.kind === 'pdf') return 'pdf';
+  if (m?.finalUrl && /\.pdf$/i.test(safePath(m.finalUrl))) return 'pdf';
+  return m?.mobile === false && !m.error ? 'page' : null;
 }
+
+// Waiting for its text: no text and no failed attempt yet.
+export const waitingForText = (item) => !item.meta?.reflow && textSource(item) !== null;
 
 function safePath(url) {
   try {
@@ -380,6 +386,7 @@ function parseMeta(m) {
   }
   if (Number.isFinite(m.words)) out.words = m.words;
   if (Number.isFinite(m.attempts)) out.attempts = m.attempts;
+  if (typeof m.mobile === 'boolean') out.mobile = m.mobile;
   const reflow = parseReflow(m.reflow);
   if (reflow) out.reflow = reflow;
   return out;

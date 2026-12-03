@@ -254,3 +254,22 @@ test('the text of a PDF from the Action is read, merged by fetchedAt and gives t
   assert.ok(S.waitingForText(broken));
   assert.equal(S.waitingForText({ ...base, url: 'https://example.com/post' }), false);
 });
+
+test('a page without a phone version waits for a text; one with a phone version does not', () => {
+  const base = { id: 'w1', url: 'https://example.org/?p=1', title: '', status: 'unread', addedAt: T0, updatedAt: T0 };
+  const desktop = S.parseDoc({ items: [{ ...base, meta: { fetchedAt: min(1), title: 'Wywiad', mobile: false } }] }).items[0];
+  assert.equal(desktop.meta.mobile, false);
+  assert.equal(S.textSource(desktop), 'page');
+  assert.ok(S.waitingForText(desktop));
+  const phone = S.parseDoc({ items: [{ ...base, meta: { fetchedAt: min(1), mobile: true } }] }).items[0];
+  assert.equal(phone.meta.mobile, true);
+  assert.equal(S.textSource(phone), null);
+  assert.equal(S.waitingForText(phone), false);
+  assert.equal(S.waitingForText({ ...base }), false); // not fetched yet: not known
+  assert.equal(S.parseDoc({ items: [{ ...base, meta: { fetchedAt: min(1), mobile: 'no' } }] }).items[0].meta.mobile, undefined);
+  const done = { ...desktop, meta: { ...desktop.meta, reflow: { path: 'ja/doczytania/w1.md', words: 2254, at: min(2) } } };
+  assert.equal(S.waitingForText(done), false);
+  assert.equal(S.readingMinutes(done), 10);
+  // A PDF behind a redirect stays a PDF, whatever the page says.
+  assert.equal(S.textSource({ ...base, meta: { fetchedAt: min(1), mobile: false, finalUrl: 'https://example.org/a.pdf' } }), 'pdf');
+});

@@ -9,7 +9,7 @@ Adres: https://grzegorz.chrupala.me/doczytania/ (GitHub Pages; `gchrupala.github
 - **Dodawanie.** Android: po instalacji Doczytania są na liście „Udostępnij” w każdej aplikacji. Komputer: przycisk „+ Doczytania” na pasku zakładek (instrukcja w ustawieniach) albo wklejenie linku w pole wyszukiwania. Po udostępnieniu otwiera się okno z tytułem, tagami i notatką; można je od razu zamknąć.
 - **Porządkowanie.** Rodzaj linku (artykuł, blog, publikacja, PDF, wideo, podcast, wpis, książka) aplikacja zgaduje z adresu; można go zmienić. Tagi wpisuje się ręcznie, a wcześniej użyte podpowiada. Zakładki „Do przeczytania”, „Przeczytane”, „Wszystkie” i filtry według rodzaju i tagu.
 - **Szukanie.** Po tytule, adresie, opisie, autorze, tagach, notatce i początku tekstu strony; bez rozróżniania wielkich liter i polskich znaków („lodz” znajdzie „Łódź”). `#tag` w polu szukania zawęża do tagu.
-- **PDF-y do czytania na telefonie.** Plik PDF można udostępnić do Doczytań (Android), dodać przyciskiem z kartką u góry albo przeciągnąć na listę (komputer). Z PDF-a, także z linku do PDF-a albo do arXiv, GitHub robi tekst, który dopasowuje się do szerokości ekranu (przycisk „Czytaj”). Tekst ma nagłówki, listy i tabele, ale nie ma rysunków i wzorów. Raz otwarty działa bez internetu, a aplikacja pamięta, gdzie skończyło się czytanie. Wymaga synchronizacji.
+- **PDF-y do czytania na telefonie.** Plik PDF można udostępnić do Doczytań (Android), dodać przyciskiem z kartką u góry albo przeciągnąć na listę (komputer). Z PDF-a, także z linku do PDF-a albo do arXiv, GitHub robi tekst, który dopasowuje się do szerokości ekranu (przycisk „Czytaj”). Tekst ma nagłówki, listy i tabele, ale nie ma rysunków i wzorów. To samo ze stronami, które nie mają wersji na telefon (bez znacznika `viewport`): GitHub wyciąga z nich tekst artykułu. Raz otwarty działa bez internetu, a aplikacja pamięta, gdzie skończyło się czytanie. Wymaga synchronizacji.
 - **Duplikaty.** Ten sam link dodany drugi raz (także z innymi parametrami śledzącymi, z `www.` albo bez) nie tworzy nowej pozycji, tylko wraca do „Do przeczytania”. Parametry śledzące (`utm_…`, `fbclid` itp.) są usuwane z adresu.
 
 ## Synchronizacja z GitHubem
@@ -22,9 +22,9 @@ Aplikacja synchronizuje po otwarciu, po powrocie do niej, kilka sekund po zmiani
 
 Przeglądarka nie może pobierać cudzych stron (blokada CORS), więc tytuł, opis, autora, liczbę słów (czas czytania) i początek tekstu pobiera GitHub Action w repozytorium z danymi: `.github/workflows/doczytania-metadata.yml` w `app-data`. Uruchamia się po każdej synchronizacji i raz dziennie (ponowne próby nieudanych stron). Używa [trafilatura](https://github.com/adbar/trafilatura) do stron i pypdf do PDF-ów. Wynik zapisuje w polu `meta` linku; aplikacja ma go po następnej synchronizacji (sama sprawdza kilka razy w ciągu kilku minut po dodaniu linku). Bez tej akcji aplikacja działa, tylko bez opisów.
 
-### Tekst z PDF-ów
+### Tekst z PDF-ów i stron bez wersji na telefon
 
-Ta sama akcja zamienia PDF-y na tekst do czytania ([pymupdf4llm](https://github.com/pymupdf/pymupdf4llm), Markdown): pliki dodane w aplikacji, linki do PDF-ów i linki do arXiv. Pliki leżą obok danych:
+Ta sama akcja zamienia PDF-y na tekst do czytania ([pymupdf4llm](https://github.com/pymupdf/pymupdf4llm), Markdown): pliki dodane w aplikacji, linki do PDF-ów i linki do arXiv. Strony bez `<meta name="viewport">` dostają `meta.mobile: false` i tekst artykułu wyciągnięty przez trafilatura (jeśli na stronie jest artykuł, a nie same menu). Pliki leżą obok danych:
 
 - `<imię>/doczytania/<id>.pdf`: plik wysłany z aplikacji (najpierw plik, potem dane, więc akcja widzi oba),
 - `<imię>/doczytania/<id>.md`: tekst; ścieżka, liczba słów i stron są w `meta.reflow` linku.

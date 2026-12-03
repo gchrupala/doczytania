@@ -1,8 +1,9 @@
-// Markdown -> HTML for the reading view. The texts come from PDFs, turned
-// into Markdown by the GitHub Action (pymupdf4llm), so only what that tool
-// writes is understood: headings, paragraphs, lists, tables, code blocks,
-// bold, italics, links and the tags <sup>, <sub>, <u>, <b>, <i> and <br>
-// without attributes. Everything else is escaped: a PDF is not trusted.
+// Markdown -> HTML for the reading view. The texts come from PDFs and from
+// pages without a phone version, turned into Markdown by the GitHub Action
+// (pymupdf4llm, trafilatura), so only what those tools write is understood:
+// headings, paragraphs, lists, tables, code blocks, bold, italics, links and
+// the tags <sup>, <sub>, <u>, <b>, <i> and <br> without attributes.
+// Everything else is escaped: neither a PDF nor a page is trusted.
 // Pure functions without the DOM.
 
 const esc = (s) =>

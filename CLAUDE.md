@@ -8,7 +8,7 @@ Aplikacja webowa (PWA) do zbierania linków do przeczytania. Statyczne pliki w k
 - `js/app.js`: widoki i zdarzenia.
 - `sw.js`: nowe pliki dopisz do `APP_FILES`; przy każdej zmianie plików aplikacji podbij `VERSION`.
 - Opisy stron (`meta`) dopisuje skrypt `.github/scripts/doczytania_metadata.py` w gchrupala/app-data. Nie zmienia `updatedAt`; `meta` łączy się według `meta.fetchedAt`. Zmiana formatu `meta` wymaga zmian po obu stronach.
-- PDF-y: plik z aplikacji to `<osoba>/doczytania/<id>.pdf` (pozycja ma `file`, a `url` wskazuje plik w repozytorium), tekst z akcji to `<osoba>/doczytania/<id>.md` (`meta.reflow`). Plik wysyłany jest przed danymi. Cache `doczytania-files`, `-texts` i `-share` nie są czyszczone przez `sw.js`.
+- PDF-y: plik z aplikacji to `<osoba>/doczytania/<id>.pdf` (pozycja ma `file`, a `url` wskazuje plik w repozytorium), tekst z akcji to `<osoba>/doczytania/<id>.md` (`meta.reflow`). Tekst dostają też strony bez wersji na telefon (`meta.mobile === false`, brak `viewport`). Plik wysyłany jest przed danymi. Cache `doczytania-files`, `-texts` i `-share` nie są czyszczone przez `sw.js`.
 
 ## Git
 

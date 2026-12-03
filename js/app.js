@@ -5,7 +5,7 @@ import { dropTitle, renderMarkdown } from './reader.js';
 import * as S from './store.js';
 import { filePath, fileWebUrl, gitHubRemote, parsePerson, parseRepo, syncOnce, syncPath } from './sync.js';
 
-const VERSION = '3';
+const VERSION = '4';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -408,7 +408,7 @@ function itemView(item) {
   </li>`;
 }
 
-// "Read" for a PDF with a text; for a sent file, where its text is.
+// "Read" for a link with a text; for a sent file, where its text is.
 function textButton(item) {
   if (S.textOf(item)) {
     return `<button type="button" class="btn small read-text" data-action="reader">${ICON.book} Czytaj</button>`;
@@ -462,12 +462,13 @@ function renderSheet() {
       : '';
   const text = S.textOf(item);
   const reflow = meta?.reflow;
+  const fromPage = S.textSource(item) === 'page';
   const textNote = text
-    ? `<p class="field-note">Tekst do czytania: ${[text.pages ? `${text.pages} str.` : '', S.readingMinutes(item) ? `${S.readingMinutes(item)} min` : ''].filter(Boolean).join(', ')}. <button type="button" class="link" data-action="reader">Czytaj</button></p>`
+    ? `<p class="field-note">${fromPage ? 'Strona nie ma wersji na telefon, więc jest tekst do czytania' : 'Tekst do czytania'}: ${[text.pages ? `${text.pages} str.` : '', S.readingMinutes(item) ? `${S.readingMinutes(item)} min` : ''].filter(Boolean).join(', ')}. <button type="button" class="link" data-action="reader">Czytaj</button></p>`
     : reflow?.error
-      ? `<p class="field-note">Nie udało się przygotować tekstu z PDF-a (${esc(reflow.error)}).</p>`
+      ? `<p class="field-note">Nie udało się przygotować tekstu ${fromPage ? 'ze strony' : 'z PDF-a'} (${esc(reflow.error)}).</p>`
       : waitingText && meta
-        ? '<p class="field-note">Tekst do czytania pojawi się po synchronizacji, gdy GitHub przetworzy PDF.</p>'
+        ? `<p class="field-note">Tekst do czytania pojawi się po synchronizacji, gdy GitHub ${fromPage ? 'przygotuje stronę' : 'przetworzy PDF'}.</p>`
         : '';
   const link = item.file
     ? `<a class="sheet-link" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">Plik: ${esc(item.file.name)}${item.file.size ? ` (${esc(sizeText(item.file.size))})` : ''}</a>`
@@ -556,7 +557,7 @@ function settingsView() {
       <h2>Dodawanie linków</h2>
       <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
       <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
-      <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”). Tak samo z linkami do PDF-ów i arXiv.</p>
+      <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”). Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
     </section>
     ${tags.length ? tagsSection(tags) : ''}
     <section>
@@ -733,7 +734,7 @@ function takeSharedLink() {
 
 // ---------- reading view ----------
 //
-// The text of a PDF (Markdown from the Action) is fetched from the data
+// The text for reading (Markdown from the Action) is fetched from the data
 // repository when it is first opened, then kept in the cache storage for
 // reading offline. The place where reading stopped is kept per link.
 
@@ -836,7 +837,7 @@ function readerContent(item) {
   } else body = '<p class="field-note" role="status">Wczytuję tekst…</p>';
   return `<h1>${esc(S.titleOf(item))}</h1>
     <p class="reader-info">${info}</p>
-    <p class="reader-warn">Tekst wyciągnięty z PDF-a, bez rysunków i wzorów.</p>
+    <p class="reader-warn">${S.textSource(item) === 'page' ? 'Tekst wyciągnięty ze strony, bez rysunków.' : 'Tekst wyciągnięty z PDF-a, bez rysunków i wzorów.'}</p>
     ${body}`;
 }
 
