@@ -270,6 +270,12 @@ test('a page without a phone version waits for a text; one with a phone version 
   const done = { ...desktop, meta: { ...desktop.meta, reflow: { path: 'ja/doczytania/w1.md', words: 2254, at: min(2) } } };
   assert.equal(S.waitingForText(done), false);
   assert.equal(S.readingMinutes(done), 10);
+  // A copy from an older app without meta.mobile, as new as the full one:
+  // the full one wins on either side.
+  const old = { ...done, meta: { ...done.meta } };
+  delete old.meta.mobile;
+  assert.equal(S.mergeDocs({ items: [old] }, { items: [done] }).items[0].meta.mobile, false);
+  assert.equal(S.mergeDocs({ items: [done] }, { items: [old] }).items[0].meta.mobile, false);
   // A PDF behind a redirect stays a PDF, whatever the page says.
   assert.equal(S.textSource({ ...base, meta: { fetchedAt: min(1), mobile: false, finalUrl: 'https://example.org/a.pdf' } }), 'pdf');
 });

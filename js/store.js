@@ -473,6 +473,20 @@ export function saveDoc(storage, doc) {
 
 // ---------- merging copies from two devices ----------
 
+// The newer page data. On a tie the fuller copy wins: an older version of
+// the app drops the fields it does not know (meta.mobile), and its copy
+// must not hide them on a device that knows them.
+function newerMeta(a, b) {
+  const fa = a?.fetchedAt ?? -1;
+  const fb = b?.fetchedAt ?? -1;
+  if (fa !== fb) return fa > fb ? a : b;
+  if (!a || !b) return a ?? b;
+  const ka = Object.keys(a).length;
+  const kb = Object.keys(b).length;
+  if (ka !== kb) return ka > kb ? a : b;
+  return stableJson(a) >= stableJson(b) ? a : b;
+}
+
 // The newer of two versions of a link. Fields go by updatedAt; the page
 // data (meta) go by fetchedAt, because the Action changes them without
 // touching updatedAt.
@@ -480,11 +494,9 @@ function mergeItem(a, b) {
   let base;
   if (a.updatedAt !== b.updatedAt) base = a.updatedAt > b.updatedAt ? a : b;
   else base = stableJson({ ...a, meta: undefined }) >= stableJson({ ...b, meta: undefined }) ? a : b;
-  const ma = a.meta?.fetchedAt ?? -1;
-  const mb = b.meta?.fetchedAt ?? -1;
-  let meta = ma >= mb ? a.meta : b.meta;
+  let meta = newerMeta(a.meta, b.meta);
   // A changed address means the page data of the old one no longer apply.
-  if (meta && meta !== base.meta && (ma >= mb ? a : b).url !== base.url) meta = base.meta;
+  if (meta && meta !== base.meta && (meta === a.meta ? a : b).url !== base.url) meta = base.meta;
   const out = { ...base, addedAt: Math.min(a.addedAt, b.addedAt) };
   if (meta) out.meta = meta;
   else delete out.meta;
@@ -512,7 +524,7 @@ function dedupe(items, tombstones) {
       note: [first.note, item.note].filter(Boolean).filter((n, i, all) => all.indexOf(n) === i).join('\n\n').slice(0, MAX_TEXT),
       updatedAt: Math.max(first.updatedAt, item.updatedAt),
     };
-    const meta = (first.meta?.fetchedAt ?? -1) >= (item.meta?.fetchedAt ?? -1) ? first.meta : item.meta;
+    const meta = newerMeta(first.meta, item.meta);
     if (meta) merged.meta = meta;
     else delete merged.meta;
     byKey.set(key, merged);

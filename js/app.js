@@ -5,7 +5,7 @@ import { dropTitle, renderMarkdown } from './reader.js';
 import * as S from './store.js';
 import { filePath, fileWebUrl, gitHubRemote, parsePerson, parseRepo, syncOnce, syncPath } from './sync.js';
 
-const VERSION = '4';
+const VERSION = '5';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -462,7 +462,7 @@ function renderSheet() {
       : '';
   const text = S.textOf(item);
   const reflow = meta?.reflow;
-  const fromPage = S.textSource(item) === 'page';
+  const fromPage = text ? !text.pages : S.textSource(item) === 'page';
   const textNote = text
     ? `<p class="field-note">${fromPage ? 'Strona nie ma wersji na telefon, więc jest tekst do czytania' : 'Tekst do czytania'}: ${[text.pages ? `${text.pages} str.` : '', S.readingMinutes(item) ? `${S.readingMinutes(item)} min` : ''].filter(Boolean).join(', ')}. <button type="button" class="link" data-action="reader">Czytaj</button></p>`
     : reflow?.error
@@ -837,7 +837,7 @@ function readerContent(item) {
   } else body = '<p class="field-note" role="status">Wczytuję tekst…</p>';
   return `<h1>${esc(S.titleOf(item))}</h1>
     <p class="reader-info">${info}</p>
-    <p class="reader-warn">${S.textSource(item) === 'page' ? 'Tekst wyciągnięty ze strony, bez rysunków.' : 'Tekst wyciągnięty z PDF-a, bez rysunków i wzorów.'}</p>
+    <p class="reader-warn">${text.pages ? 'Tekst wyciągnięty z PDF-a, bez rysunków i wzorów.' : 'Tekst wyciągnięty ze strony, bez rysunków.'}</p>
     ${body}`;
 }
 
