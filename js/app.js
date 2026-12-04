@@ -5,7 +5,7 @@ import { dropTitle, renderMarkdown } from './reader.js';
 import * as S from './store.js';
 import { filePath, fileWebUrl, gitHubRemote, parsePerson, parseRepo, syncOnce, syncPath } from './sync.js';
 
-const VERSION = '5';
+const VERSION = '6';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -70,6 +70,7 @@ const ui = {
   readerFor: null, // which text is being loaded (textKey)
   readerHtml: null,
   readerError: null,
+  readerImages: new Map(), // figure cache key -> object URL, for the open text
   listScroll: 0,
 };
 
@@ -557,7 +558,7 @@ function settingsView() {
       <h2>Dodawanie linków</h2>
       <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
       <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
-      <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”). Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
+      <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
     </section>
     ${tags.length ? tagsSection(tags) : ''}
     <section>
@@ -757,7 +758,8 @@ async function loadText(item) {
   if (!syncConfig) throw Object.assign(new Error('nosync'), { kind: 'nosync' });
   const text = await remoteFor(syncConfig).readText(S.textOf(item).path);
   try {
-    for (const req of (await cache?.keys()) ?? []) if (req.url.includes(`/texts/${item.id}.md`)) await cache.delete(req);
+    // A new version of the text: the old one and its figures go.
+    for (const req of (await cache?.keys()) ?? []) if (req.url.includes(`/texts/${item.id}.`)) await cache.delete(req);
     await cache?.put(key, new Response(text, { headers: { 'Content-Type': 'text/markdown; charset=utf-8' } }));
   } catch {
     // Not kept for offline; it still opens now.
@@ -769,6 +771,8 @@ function openReader(id) {
   const item = doc.items.find((i) => i.id === id);
   if (!item || !S.textOf(item)) return;
   if (ui.view === 'list') ui.listScroll = window.scrollY;
+  for (const url of ui.readerImages.values()) URL.revokeObjectURL(url);
+  ui.readerImages.clear();
   const here = history.state?.screen;
   Object.assign(ui, { view: 'reader', readerId: id, readerHtml: null, readerError: null });
   if (here === 'edit' || here === 'reader') replaceNav('reader');
@@ -805,6 +809,67 @@ function renderReader() {
   app.innerHTML = `<header class="bar reader-bar" id="reader-bar">${readerBar(item)}</header>
     <article class="reader size-${prefs.readerSize}" id="reader-body" data-key="${esc(key)}" lang="${esc(item.meta?.lang || '')}">${readerContent(item)}</article>
     <footer class="reader-end" id="reader-end">${readerEnd(item)}</footer>`;
+  showFigures(item);
+}
+
+// Figures of the text (<id>.figures/<name> next to it in the data
+// repository) are loaded when they come near the screen and kept in the
+// cache storage with the text. Their size is known in advance, so the page
+// does not jump while they load.
+const figureKey = (item, src) => new URL(`texts/${src}?at=${S.textOf(item).at}`, location.href).href;
+let figureObserver = null;
+
+function showFigures(item) {
+  figureObserver?.disconnect();
+  figureObserver = null;
+  const imgs = [...document.querySelectorAll('#reader-body img[data-src]')];
+  if (!imgs.length) return;
+  if ('IntersectionObserver' in window) {
+    figureObserver = new IntersectionObserver(
+      (entries, observer) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          observer.unobserve(e.target);
+          loadFigure(item, e.target);
+        }
+      },
+      { rootMargin: '1500px 0px' },
+    );
+  }
+  for (const img of imgs) {
+    const url = ui.readerImages.get(figureKey(item, img.dataset.src));
+    if (url) img.src = url;
+    else if (figureObserver) figureObserver.observe(img);
+    else loadFigure(item, img);
+  }
+}
+
+async function loadFigure(item, img) {
+  const src = img.dataset.src;
+  const key = figureKey(item, src);
+  try {
+    let url = ui.readerImages.get(key);
+    if (!url) {
+      const cache = await openCache(TEXTS_CACHE);
+      let blob = await (await cache?.match(key))?.blob();
+      if (!blob) {
+        if (!syncConfig) throw new Error('nosync');
+        const dir = S.textOf(item).path.replace(/[^/]*$/, '');
+        const bytes = await remoteFor(syncConfig).readBytes(dir + src);
+        blob = new Blob([bytes], { type: src.endsWith('.png') ? 'image/png' : 'image/jpeg' });
+        try {
+          await cache?.put(key, new Response(blob, { headers: { 'Content-Type': blob.type } }));
+        } catch {
+          // Not kept for offline; it still shows now.
+        }
+      }
+      url = ui.readerImages.get(key) ?? URL.createObjectURL(blob);
+      ui.readerImages.set(key, url);
+    }
+    img.src = url;
+  } catch {
+    img.closest('figure')?.classList.add('missing');
+  }
 }
 
 function readerBar(item) {
@@ -837,7 +902,7 @@ function readerContent(item) {
   } else body = '<p class="field-note" role="status">Wczytuję tekst…</p>';
   return `<h1>${esc(S.titleOf(item))}</h1>
     <p class="reader-info">${info}</p>
-    <p class="reader-warn">${text.pages ? 'Tekst wyciągnięty z PDF-a, bez rysunków i wzorów.' : 'Tekst wyciągnięty ze strony, bez rysunków.'}</p>
+    <p class="reader-warn">${text.pages ? 'Tekst wyciągnięty z PDF-a, bez wzorów; rysunki i tabele jako obrazki.' : 'Tekst wyciągnięty ze strony.'}</p>
     ${body}`;
 }
 
@@ -914,7 +979,7 @@ async function loadPendingFiles() {
     }
     const texts = await openCache(TEXTS_CACHE);
     for (const req of (await texts?.keys()) ?? []) {
-      const id = req.url.match(/\/texts\/([^/]+)\.md/)?.[1];
+      const id = req.url.match(/\/texts\/([^/.]+)\./)?.[1]; // <id>.md and <id>.figures/...
       if (!id || !ids.has(id)) await texts.delete(req);
     }
   } catch {

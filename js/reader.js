@@ -1,10 +1,15 @@
 // Markdown -> HTML for the reading view. The texts come from PDFs and from
 // pages without a phone version, turned into Markdown by the GitHub Action
 // (pymupdf4llm, trafilatura), so only what those tools write is understood:
-// headings, paragraphs, lists, tables, code blocks, bold, italics, links and
-// the tags <sup>, <sub>, <u>, <b>, <i> and <br> without attributes.
-// Everything else is escaped: neither a PDF nor a page is trusted.
+// headings, paragraphs, lists, tables, code blocks, bold, italics, links,
+// images and the tags <sup>, <sub>, <u>, <b>, <i> and <br> without
+// attributes. Everything else is escaped: neither a PDF nor a page is trusted.
 // Pure functions without the DOM.
+//
+// Images are only the Action's files next to the text, <id>.figures/<name>
+// with the size in the name (p8-figure-3-1000x1420.jpg). They come out
+// without src, as <img data-src>: the app loads them from the data
+// repository. Other images are left out.
 
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -15,15 +20,26 @@ const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 const FENCE = /^\s*```/;
 const TABLE_ROW = /^\s*\|/;
 
+const FIGURE_SRC = /^[\w-]+\.figures\/[\w.-]+-(\d{1,5})x(\d{1,5})\.(?:jpg|png)$/;
+const IMAGE = /!\[([^\]\n]*)\]\(([^)\s]*)\)/g;
+const ONLY_IMAGE = /^!\[([^\]\n]*)\]\(([^)\s]*)\)$/;
+
+// <img> for a figure of the text, or '' for any other image.
+export function image(alt, src) {
+  const m = String(src ?? '').match(FIGURE_SRC);
+  return m ? `<img data-src="${esc(src)}" alt="${esc(alt)}" width="${Number(m[1])}" height="${Number(m[2])}">` : '';
+}
+
 const isBlockStart = (line) =>
   HEADING.test(line) || RULE.test(line) || FENCE.test(line) || TABLE_ROW.test(line) || LIST_ITEM.test(line) || /^\s*>/.test(line);
 
 // Bold, italics, links, code and the few HTML tags pymupdf4llm writes.
 export function inline(text) {
   const codes = [];
+  const images = [];
   let s = String(text ?? '')
     .replace(/\0/g, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '') // images: the Action does not keep them
+    .replace(IMAGE, (_, alt, src) => `\0i${images.push(image(alt, src)) - 1}\0`)
     .replace(/`([^`]+)`/g, (_, c) => `\0${codes.push(c) - 1}\0`);
   s = esc(s).replace(/&lt;br\s*\/?&gt;/gi, '<br>');
   // Pairs of simple tags, also nested ones (<sup><u>1</u></sup>).
@@ -40,7 +56,9 @@ export function inline(text) {
     // _x_ only between non-letters, so snake_case_names stay as they are.
     .replace(/(^|[^\p{L}_])_(?=\S)([^_]*?\S)_(?=$|[^\p{L}_])/gu, '$1<em>$2</em>')
     .replace(/(^|[^\p{L}\p{N}*])\*(?=\S)([^*]*?\S)\*(?![*\p{L}\p{N}])/gu, '$1<em>$2</em>');
-  return s.replace(/\0(\d+)\0/g, (_, n) => `<code>${esc(codes[Number(n)])}</code>`);
+  return s
+    .replace(/\0(\d+)\0/g, (_, n) => `<code>${esc(codes[Number(n)])}</code>`)
+    .replace(/\0i(\d+)\0/g, (_, n) => images[Number(n)]);
 }
 
 const cells = (row) =>
@@ -133,6 +151,13 @@ export function renderMarkdown(md) {
       const quote = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) quote.push(lines[i++].replace(/^\s*>\s?/, ''));
       out.push(`<blockquote>${renderMarkdown(quote.join('\n'))}</blockquote>`);
+      continue;
+    }
+    const img = line.trim().match(ONLY_IMAGE);
+    if (img && blank(i + 1)) {
+      const tag = image(img[1], img[2]);
+      if (tag) out.push(`<figure>${tag}</figure>`);
+      i++;
       continue;
     }
     const para = [line.trim()];

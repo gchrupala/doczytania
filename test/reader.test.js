@@ -2,6 +2,28 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dropTitle, inline, renderMarkdown } from '../js/reader.js';
 
+test('figures: only files next to the text, with their size; other images go', () => {
+  const md = [
+    'Tekst przed.',
+    '',
+    '![Figure 3: Wyniki "A" <b>](ab-12.figures/p8-figure-3-1000x1420.jpg)',
+    '',
+    '![zdjęcie](https://example.com/x.jpg)',
+    '',
+    '![zła ścieżka](../ab-12.figures/x-10x10.jpg)',
+    '',
+    'W tekście ![ikona](ab-12.figures/img2-200x100.png) i dalej.',
+  ].join('\n');
+  assert.equal(
+    renderMarkdown(md),
+    [
+      '<p>Tekst przed.</p>',
+      '<figure><img data-src="ab-12.figures/p8-figure-3-1000x1420.jpg" alt="Figure 3: Wyniki &quot;A&quot; &lt;b&gt;" width="1000" height="1420"></figure>',
+      '<p>W tekście <img data-src="ab-12.figures/img2-200x100.png" alt="ikona" width="200" height="100"> i dalej.</p>',
+    ].join('\n'),
+  );
+});
+
 test('blocks: headings from h2, paragraphs, lists, tables, code, rules', () => {
   const md = [
     '# **Tytuł**',

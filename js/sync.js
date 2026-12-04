@@ -156,6 +156,13 @@ export function gitHubRemote({ repo, token, path, fetch: fetchFn = (...a) => glo
       return res.text();
     },
 
+    // Another file of the repository as bytes (an image of a text).
+    async readBytes(p) {
+      const res = await call(contentsUrl(p), { headers: { Accept: 'application/vnd.github.raw+json' } });
+      if (!res.ok) fail(res);
+      return res.arrayBuffer();
+    },
+
     // Sends a new file (a PDF). A file that is already there counts as sent:
     // an earlier attempt may have got through without an answer.
     async putFile(p, bytes, message) {

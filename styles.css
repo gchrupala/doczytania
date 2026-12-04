@@ -830,6 +830,29 @@ body.dropping main {
   border-collapse: collapse;
 }
 
+.reader-text figure {
+  margin: 1.2em 0;
+}
+
+.reader-text img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 4px;
+  background: #fff; /* figures from PDFs are drawn for white paper */
+}
+
+.reader-text figure.missing img {
+  display: none;
+}
+
+.reader-text figure.missing::after {
+  content: 'Nie udało się wczytać rysunku.';
+  color: var(--muted);
+  font: 0.8rem/1.4 var(--sans);
+}
+
 .reader-text th,
 .reader-text td {
   padding: 0.3em 0.5em;
