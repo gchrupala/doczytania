@@ -233,11 +233,15 @@ export const parseShelfPath = (input) => (/^[a-z0-9-]+\/[a-z0-9-]+$/.test(String
 export const shelfRawUrl = (repo, path, branch = SHELF_BRANCH) =>
   `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/${encodePath(path)}.json`;
 
+// The repository a shelf page reads from when its address names none: the
+// one of the GitHub Pages site, else (a custom domain) the default.
+export const pageShelfRepo = (href) => pagesRepo(href) ?? DEFAULT_SHELF_REPO;
+
 // The public page of a shelf, next to the app (appBase ends with '/'). The
-// repository is in the address only when it is not the one of the site.
+// repository is in the address only when the page would not assume it.
 export function shelfPageUrl(appBase, repo, folder, slug) {
   const params = new URLSearchParams({ p: `${folder}/${slug}` });
-  if (repo !== pagesRepo(appBase)) params.set('r', repo);
+  if (repo !== pageShelfRepo(appBase)) params.set('r', repo);
   return `${appBase}polka.html?${params.toString().replace(/%2F/g, '/')}`;
 }
 

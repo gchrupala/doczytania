@@ -163,6 +163,11 @@ test('shelf addresses: folder in ASCII, the site repository left out of the page
     'https://gchrupala.github.io/doczytania/polka.html?p=ja/ksiazki',
   );
   assert.equal(shelfPageUrl('http://localhost:8080/', 'o/r', 'ja', 'ksiazki'), 'http://localhost:8080/polka.html?p=ja/ksiazki&r=o/r');
+  // A custom domain: the default repository needs no mention.
+  assert.equal(
+    shelfPageUrl('https://grzegorz.chrupala.me/doczytania/', 'gchrupala/doczytania', 'ja', 'ksiazki'),
+    'https://grzegorz.chrupala.me/doczytania/polka.html?p=ja/ksiazki',
+  );
   assert.equal(shelfRawUrl('o/r', 'ja/ksiazki'), 'https://raw.githubusercontent.com/o/r/shelves/ja/ksiazki.json');
   assert.equal(await gitBlobSha('hello\n'), 'ce013625030ba8dba906f756967f9e9ca394464a');
 });

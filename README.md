@@ -16,7 +16,7 @@ Adres: https://grzegorz.chrupala.me/doczytania/ (GitHub Pages; `gchrupala.github
 
 Półka to zapisany wybór linków: rodzaj (domyślnie książki), stan (przeczytane, do przeczytania, wszystkie) i tagi, które link musi mieć. Półki zakłada się w ustawieniach. Publiczną półkę widzi każdy, kto ma link, bez logowania, np.:
 
-`https://gchrupala.github.io/doczytania/polka.html?p=grzegorz-chrupala/przeczytane-ksiazki`
+`https://grzegorz.chrupala.me/doczytania/polka.html?p=grzegorz-chrupala/przeczytane-ksiazki`
 
 Strona pokazuje tytuł, autora, rok, opis i datę przeczytania, a notatki (np. oceny i recenzje z Goodreads) tylko wtedy, gdy półka ma włączone „Pokaż notatki”. Tagi, pliki PDF i teksty do czytania nie trafiają na półkę.
 

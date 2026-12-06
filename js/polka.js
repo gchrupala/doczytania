@@ -3,7 +3,7 @@
 // from raw.githubusercontent.com; needs no account and no app data.
 
 import { fold } from './store.js';
-import { pagesRepo, parseRepo, parseShelfPath, shelfRawUrl } from './sync.js';
+import { pageShelfRepo, parseRepo, parseShelfPath, shelfRawUrl } from './sync.js';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -93,7 +93,7 @@ function fail(text) {
 async function start() {
   const params = new URLSearchParams(location.search);
   const path = parseShelfPath(params.get('p'));
-  const repo = parseRepo(params.get('r') ?? '') ?? pagesRepo(location.href);
+  const repo = parseRepo(params.get('r') ?? '') ?? pageShelfRepo(location.href);
   if (!path || !repo) return fail('W adresie brakuje półki.');
   let res;
   try {
