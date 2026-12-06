@@ -150,6 +150,23 @@ export function parseTags(input) {
 export const titleOf = (item) => item.title || item.meta?.title || item.file?.name || prettyUrl(item.url);
 export const descriptionOf = (item) => item.meta?.description || '';
 
+// The author for display: page labels that are not names go, and long
+// lists (papers) are cut to the first names and "i in.".
+export function authorOf(item) {
+  const a = String(item.meta?.author ?? '').replace(/\s+/g, ' ').trim();
+  if (!a || /^(about the |o )?(authors?|autor(zy|ka)?)$/i.test(a)) return '';
+  if (a.length <= 60) return a;
+  // Whole names when the list has separators, else whole words.
+  const names = a.split(/\s*[,;]\s*/).filter(Boolean);
+  let out = names.length > 1 ? names[0] : '';
+  for (const name of names.slice(1)) {
+    if (`${out}, ${name}`.length > 60) break;
+    out = `${out}, ${name}`;
+  }
+  if (!out || out.length > 60) out = a.slice(0, 60).replace(/[\s,;]+[^\s,;]*$/, '');
+  return `${out} i in.`;
+}
+
 export function prettyUrl(url) {
   try {
     const u = new URL(url);
@@ -479,7 +496,7 @@ export function publicShelf(items, shelf) {
     changedAt = Math.max(changedAt, i.readAt ?? 0, i.addedAt);
     const x = { title: titleOf(i), url: i.url, kind: kindOf(i), status: i.status, addedAt: i.addedAt };
     if (i.readAt) x.readAt = i.readAt;
-    if (m.author) x.author = m.author;
+    if (authorOf(i)) x.author = authorOf(i);
     if (m.date) x.date = m.date;
     if (m.site) x.site = m.site;
     if (m.description) x.description = m.description.slice(0, 300);

@@ -370,3 +370,20 @@ test('book covers: kept from the page data (https only) and shown on the public 
   assert.equal(a.cover, 'https://covers.openlibrary.org/b/id/13118432-M.jpg');
   assert.equal(b.cover, undefined);
 });
+
+test('authors for display: no page labels, long lists cut', () => {
+  const a = (author) => S.authorOf({ meta: { author } });
+  assert.equal(a('George Eliot'), 'George Eliot');
+  assert.equal(a('Author'), '');
+  assert.equal(a('About the author'), '');
+  assert.equal(a(undefined), '');
+  assert.equal(
+    a('Aw; Khai Loong; Kotar; Klemen; Lee; Wanhee; Kim; Seungwoo; Jedoui; Khaled; Venkatesh; Rahul'),
+    'Aw, Khai Loong, Kotar, Klemen, Lee, Wanhee, Kim, Seungwoo i in.',
+  );
+  assert.equal(
+    a('Guadalupe Rodríguez Ferrante, Leandro P. Casiraghi, Ignacio Spiousas i in.'),
+    'Guadalupe Rodríguez Ferrante, Leandro P. Casiraghi i in.',
+  );
+  assert.equal(a('Zezi Zeng Yuke Zhao Muzhao Tian Yifan Yang Qi Dai Bei Liu Kai Qiu Bohan'), 'Zezi Zeng Yuke Zhao Muzhao Tian Yifan Yang Qi Dai Bei Liu i in.');
+});

@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '10';
+const VERSION = '11';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -424,7 +424,11 @@ function itemView(item) {
   const kind = S.kindOf(item);
   const minutes = S.readingMinutes(item);
   const site = item.file ? 'Plik' : item.meta?.site || S.domainOf(item.url);
-  const info = [esc(site), KIND_ONE[kind], minutes ? `${minutes} min` : '', esc(ago(item.addedAt))].filter(Boolean).join(' · ');
+  const author = S.authorOf(item);
+  // For a book the author says more than the site it came from.
+  const info = [esc(author), kind === 'book' && author ? '' : esc(site), KIND_ONE[kind], minutes ? `${minutes} min` : '', esc(ago(item.addedAt))]
+    .filter(Boolean)
+    .join(' · ');
   const desc = S.descriptionOf(item);
   const read = item.status === 'read';
   const tags = item.tags.length
