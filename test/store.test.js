@@ -387,3 +387,14 @@ test('authors for display: no page labels, long lists cut', () => {
   );
   assert.equal(a('Zezi Zeng Yuke Zhao Muzhao Tian Yifan Yang Qi Dai Bei Liu Kai Qiu Bohan'), 'Zezi Zeng Yuke Zhao Muzhao Tian Yifan Yang Qi Dai Bei Liu i in.');
 });
+
+test('several kinds can be chosen at once', () => {
+  const doc = S.emptyDoc();
+  for (const url of ['https://arxiv.org/abs/1', 'https://x.substack.com/p/a', 'https://example.com/news', 'https://www.goodreads.com/book/show/1']) {
+    S.addItem(doc, { url }, min(1), rnd);
+  }
+  const kinds = (k) => S.filterItems(doc.items, { kinds: k }).map(S.kindOf).sort();
+  assert.deepEqual(kinds(['paper', 'blog']), ['blog', 'paper']);
+  assert.deepEqual(kinds([]).length, 4);
+  assert.deepEqual(S.filterItems(doc.items, { kind: 'book' }).map(S.kindOf), ['book']);
+});

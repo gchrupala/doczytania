@@ -372,8 +372,10 @@ function haystack(item) {
 
 // The links that match the filters, newest first (read ones by the time
 // they were read). query: words that must all occur, in any field; "#tag"
-// requires the tag. status: 'unread' | 'read' | 'all'.
-export function filterItems(items, { query = '', status = 'all', kind = '', tag = '' } = {}) {
+// requires the tag. status: 'unread' | 'read' | 'all'. kinds: any of these
+// (kind: just one).
+export function filterItems(items, { query = '', status = 'all', kind = '', kinds = [], tag = '' } = {}) {
+  const wanted = kinds.length ? kinds : kind ? [kind] : [];
   const words = [];
   const tags = tag ? [tag] : [];
   for (const w of String(query).trim().split(/\s+/).filter(Boolean)) {
@@ -383,7 +385,7 @@ export function filterItems(items, { query = '', status = 'all', kind = '', tag 
   const out = items.filter(
     (i) =>
       (status === 'all' || i.status === status) &&
-      (!kind || kindOf(i) === kind) &&
+      (!wanted.length || wanted.includes(kindOf(i))) &&
       tags.every((t) => i.tags.includes(t)) &&
       (!words.length || ((h) => words.every((w) => h.includes(w)))(haystack(i))),
   );

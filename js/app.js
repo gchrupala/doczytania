@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '11';
+const VERSION = '12';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -64,7 +64,11 @@ let doc = S.loadDoc(storage);
 let saveFailed = !storage;
 
 const PREFS_KEY = 'doczytania:prefs';
-const prefs = { status: 'unread', kind: '', tag: '', readerSize: 2, ...readJson(PREFS_KEY) };
+const prefs = { status: 'unread', kinds: [], tag: '', readerSize: 2, ...readJson(PREFS_KEY) };
+// Before several kinds could be chosen there was one.
+if (!Array.isArray(prefs.kinds)) prefs.kinds = [];
+if (prefs.kind) prefs.kinds = [prefs.kind];
+delete prefs.kind;
 
 const ui = {
   view: 'list', // 'list' | 'settings' | 'reader'
@@ -381,9 +385,9 @@ function results() {
   const scoped = prefs.status === 'all' ? all : all.filter((i) => i.status === prefs.status);
   const kinds = S.kindCounts(scoped);
   const tags = S.tagCounts(scoped);
-  if (prefs.kind && !kinds.some(([k]) => k === prefs.kind)) prefs.kind = '';
+  prefs.kinds = prefs.kinds.filter((k) => kinds.some(([x]) => x === k));
   if (prefs.tag && !tags.some(([t]) => t === prefs.tag)) prefs.tag = '';
-  const items = S.filterItems(all, { query: ui.query, status: prefs.status, kind: prefs.kind, tag: prefs.tag });
+  const items = S.filterItems(all, { query: ui.query, status: prefs.status, kinds: prefs.kinds, tag: prefs.tag });
   const pasted = pastedUrl();
   const known = pasted && S.findByUrl(doc, pasted);
 
@@ -394,7 +398,7 @@ function results() {
 
   const chip = (action, value, label, count, on) =>
     `<button type="button" class="chip${on ? ' on' : ''}" aria-pressed="${on}" data-action="${action}" data-value="${esc(value)}">${esc(label)} <span class="count">${count}</span></button>`;
-  const kindChips = kinds.length > 1 || prefs.kind ? kinds.map(([k, n]) => chip('kind', k, KIND_MANY[k], n, prefs.kind === k)).join('') : '';
+  const kindChips = kinds.length > 1 || prefs.kinds.length ? kinds.map(([k, n]) => chip('kind', k, KIND_MANY[k], n, prefs.kinds.includes(k))).join('') : '';
   const tagChips = tags.map(([t, n]) => chip('tag', t, `#${t}`, n, prefs.tag === t)).join('');
   const filters = kindChips || tagChips ? `<div class="chips" aria-label="Filtry">${kindChips}${tagChips}</div>` : '';
 
@@ -402,7 +406,7 @@ function results() {
   if (items.length) body = `<ul class="items">${items.map(itemView).join('')}</ul>`;
   else if (!all.length) body = pasted ? '' : emptyHelp();
   else if (pasted) body = '';
-  else body = `<p class="empty">Nic tu nie pasuje${ui.query || prefs.kind || prefs.tag ? '. <button type="button" class="link" data-action="clear-filters">Pokaż wszystko</button>' : '.'}</p>`;
+  else body = `<p class="empty">Nic tu nie pasuje${ui.query || prefs.kinds.length || prefs.tag ? '. <button type="button" class="link" data-action="clear-filters">Pokaż wszystko</button>' : '.'}</p>`;
 
   const addHint = pasted
     ? `<p class="add-hint">${known ? 'Ten link już jest na liście. „Dodaj” przywróci go do przeczytania.' : 'To jest link. Naciśnij „Dodaj”, żeby go zapisać.'}</p>`
@@ -904,7 +908,7 @@ function addLink(input, { fromShare = false } = {}) {
   sync.metaChecks = 0;
   persist();
   if (prefs.status === 'read') prefs.status = 'unread';
-  prefs.kind = '';
+  prefs.kinds = [];
   prefs.tag = '';
   savePrefs();
   ui.query = '';
@@ -1386,7 +1390,7 @@ function onClick(e) {
       render();
       break;
     case 'kind':
-      prefs.kind = prefs.kind === value ? '' : value;
+      prefs.kinds = prefs.kinds.includes(value) ? prefs.kinds.filter((k) => k !== value) : [...prefs.kinds, value];
       savePrefs();
       render();
       break;
@@ -1397,7 +1401,7 @@ function onClick(e) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
       break;
     case 'clear-filters':
-      Object.assign(prefs, { kind: '', tag: '' });
+      Object.assign(prefs, { kinds: [], tag: '' });
       ui.query = '';
       savePrefs();
       render();
