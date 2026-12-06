@@ -353,3 +353,20 @@ test('shelves merge by id, the newer edit wins, deleted ones stay deleted, old d
   const parsed = S.parseDoc({ items: [], shelves: [{ id: 'x', name: '  ', slug: 'Zła Nazwa', kind: 'zzz', status: '?', updatedAt: 5 }] }).shelves[0];
   assert.deepEqual([parsed.name, parsed.slug, parsed.kind, parsed.status, parsed.public], ['Półka', 'zla-nazwa', '', 'all', false]);
 });
+
+test('book covers: kept from the page data (https only) and shown on the public shelf', () => {
+  const doc = S.parseDoc({
+    items: [
+      { id: 'a', url: 'https://www.goodreads.com/book/show/1', title: 'A', status: 'read', addedAt: 1, updatedAt: 1, readAt: 2,
+        meta: { fetchedAt: 5, kind: 'book', isbn: '9780262034333', cover: 'https://covers.openlibrary.org/b/id/13118432-M.jpg' } },
+      { id: 'b', url: 'https://www.goodreads.com/book/show/2', title: 'B', status: 'read', addedAt: 1, updatedAt: 1, readAt: 3,
+        meta: { fetchedAt: 5, cover: 'javascript:alert(1)' } },
+    ],
+  });
+  assert.equal(doc.items[0].meta.isbn, '9780262034333');
+  assert.equal(doc.items[1].meta.cover, undefined);
+  const shelf = S.addShelf(doc, {}, 10, rnd);
+  const [b, a] = S.publicShelf(doc.items, shelf).items;
+  assert.equal(a.cover, 'https://covers.openlibrary.org/b/id/13118432-M.jpg');
+  assert.equal(b.cover, undefined);
+});

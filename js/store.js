@@ -12,7 +12,7 @@
 //     url is then the address of the file in the data repository,
 //   meta (optional, filled in by the GitHub Action in the data repository):
 //     { fetchedAt, title, description, site, author, date, lang, words,
-//       excerpt, kind, error,
+//       excerpt, kind, error, isbn, cover (address of a book cover image),
 //       mobile: false for a page without a phone version (no viewport),
 //       reflow: the text for reading of a PDF or of such a page,
 //               { path, words, pages (PDFs only), at } or { error, attempts, at } }
@@ -483,6 +483,7 @@ export function publicShelf(items, shelf) {
     if (m.date) x.date = m.date;
     if (m.site) x.site = m.site;
     if (m.description) x.description = m.description.slice(0, 300);
+    if (m.cover) x.cover = m.cover;
     if (shelf.notes && i.note) x.note = i.note;
     return x;
   });
@@ -511,9 +512,10 @@ const num = (x) => (Number.isFinite(x) ? x : null);
 function parseMeta(m) {
   if (!isObj(m) || !Number.isFinite(m.fetchedAt)) return undefined;
   const out = { fetchedAt: m.fetchedAt };
-  for (const k of ['title', 'description', 'site', 'author', 'date', 'lang', 'excerpt', 'kind', 'error', 'finalUrl']) {
+  for (const k of ['title', 'description', 'site', 'author', 'date', 'lang', 'excerpt', 'kind', 'error', 'finalUrl', 'isbn']) {
     if (typeof m[k] === 'string' && m[k]) out[k] = m[k].slice(0, k === 'excerpt' ? 1500 : 1000);
   }
+  if (typeof m.cover === 'string' && /^https:\/\//.test(m.cover)) out.cover = m.cover.slice(0, 500);
   if (Number.isFinite(m.words)) out.words = m.words;
   if (Number.isFinite(m.attempts)) out.attempts = m.attempts;
   if (typeof m.mobile === 'boolean') out.mobile = m.mobile;

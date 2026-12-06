@@ -40,7 +40,10 @@ function itemView(i, shelfKind) {
   const title = url
     ? `<a class="item-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>`
     : `<span class="item-title">${esc(i.title)}</span>`;
-  return `<li class="item shelf-item"><div class="item-body">
+  const cover = /^https:\/\//.test(String(i.cover ?? ''))
+    ? `<img class="shelf-cover" src="${esc(i.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    : '';
+  return `<li class="item shelf-item${cover ? ' with-cover' : ''}">${cover}<div class="item-body">
     ${title}
     ${info.length ? `<p class="item-info">${info.map(esc).join(' · ')}</p>` : ''}
     ${i.description ? `<p class="item-desc">${esc(i.description)}</p>` : ''}
@@ -59,9 +62,19 @@ function matching() {
 
 function renderList() {
   const items = matching();
-  document.getElementById('shelf-items').innerHTML = items.length
+  const box = document.getElementById('shelf-items');
+  box.innerHTML = items.length
     ? `<ul class="items">${items.map((i) => itemView(i, shelf.kind)).join('')}</ul>`
     : '<p class="empty">Nic tu nie pasuje.</p>';
+  // A cover that does not load (or is Open Library's empty pixel) goes.
+  for (const img of box.querySelectorAll('.shelf-cover')) {
+    const drop = () => {
+      img.closest('.shelf-item')?.classList.remove('with-cover');
+      img.remove();
+    };
+    img.addEventListener('error', drop);
+    img.addEventListener('load', () => img.naturalWidth < 5 && drop());
+  }
 }
 
 function render() {

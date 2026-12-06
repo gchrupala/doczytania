@@ -951,3 +951,17 @@ body.dropping main {
 .shelf-item {
   grid-template-columns: 1fr;
 }
+
+.shelf-item.with-cover {
+  grid-template-columns: 64px 1fr;
+  gap: 4px 14px;
+}
+
+.shelf-cover {
+  width: 64px;
+  aspect-ratio: 2 / 3;
+  border-radius: 3px;
+  background: var(--line);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.2);
+  object-fit: cover;
+}
