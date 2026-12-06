@@ -8,7 +8,7 @@
 // parsePerson turns a name into the name of the folder, the same way in all
 // the apps.
 
-import { mergeDocs, parseDoc, stableJson } from './store.js';
+import { mergeDocs, parseDoc, slugify, stableJson } from './store.js';
 
 const API = 'https://api.github.com';
 export const SYNC_FILE = 'doczytania.json';
@@ -196,4 +196,124 @@ export async function syncOnce({ remote, getLocal, apply, now = Date.now() }) {
       if (e.kind !== 'conflict' || attempt >= 3) throw e;
     }
   }
+}
+
+// ---------- public shelves ----------
+//
+// Public shelves are JSON files in a public repository, on a branch of their
+// own (by default the "shelves" branch of the app's repository), so they
+// neither touch the code nor wait for GitHub Pages:
+//   <folder>/<slug>.json, where folder is the person's name in ASCII.
+// polka.html reads them from raw.githubusercontent.com, which anyone can
+// read without signing in (GitHub keeps them up to 5 minutes in its cache).
+// Each device publishes after a sync; the files depend only on the synced
+// document, so devices write the same files and skip unchanged ones.
+
+export const SHELF_BRANCH = 'shelves';
+export const DEFAULT_SHELF_REPO = 'gchrupala/doczytania';
+
+export const shelfFolder = (person) => slugify(person) || 'ja';
+
+// The repository of a GitHub Pages site: https://owner.github.io/name/… ->
+// "owner/name"; null elsewhere.
+export function pagesRepo(href) {
+  try {
+    const u = new URL(href);
+    const owner = /^([a-z0-9-]+)\.github\.io$/i.exec(u.hostname)?.[1];
+    const name = u.pathname.split('/')[1];
+    return owner && name && !name.includes('.') ? `${owner}/${name}` : null;
+  } catch {
+    return null;
+  }
+}
+
+// "folder/slug" as in the address of a shelf page, or null.
+export const parseShelfPath = (input) => (/^[a-z0-9-]+\/[a-z0-9-]+$/.test(String(input ?? '')) ? String(input) : null);
+
+export const shelfRawUrl = (repo, path, branch = SHELF_BRANCH) =>
+  `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/${encodePath(path)}.json`;
+
+// The public page of a shelf, next to the app (appBase ends with '/'). The
+// repository is in the address only when it is not the one of the site.
+export function shelfPageUrl(appBase, repo, folder, slug) {
+  const params = new URLSearchParams({ p: `${folder}/${slug}` });
+  if (repo !== pagesRepo(appBase)) params.set('r', repo);
+  return `${appBase}polka.html?${params.toString().replace(/%2F/g, '/')}`;
+}
+
+// The id git gives a file with this text: GitHub lists files with it, so an
+// unchanged file is known without downloading it.
+export async function gitBlobSha(text) {
+  const body = new TextEncoder().encode(text);
+  const head = new TextEncoder().encode(`blob ${body.length}\0`);
+  const all = new Uint8Array(head.length + body.length);
+  all.set(head);
+  all.set(body, head.length);
+  const subtle = globalThis.crypto?.subtle ?? (await import('node:crypto')).webcrypto.subtle;
+  const hash = new Uint8Array(await subtle.digest('SHA-1', all));
+  return [...hash].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const SHELF_README = `# Doczytania: publiczne półki
+
+Pliki półek opublikowanych w Doczytaniach (folder osoby, plik półki). Aplikacja zapisuje je sama
+po synchronizacji; strona półki to polka.html w aplikacji.
+`;
+
+// Makes the files in folder exactly `files` ({ name: text }): writes new and
+// changed ones, deletes other .json files. Creates the branch when it is
+// missing. Returns { written, deleted }; throws SyncError.
+export async function publishShelves({ repo, token, folder, files, branch = SHELF_BRANCH, fetch: fetchFn = (...a) => globalThis.fetch(...a) }) {
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  const url = (p) => `${API}/repos/${repo}/${p}`;
+  async function call(p, method = 'GET', body) {
+    let res;
+    try {
+      res = await fetchFn(url(p), {
+        method,
+        cache: 'no-store',
+        headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      throw new SyncError('network');
+    }
+    if (!res.ok && !(method === 'GET' && res.status === 404)) throw new SyncError(KIND_BY_STATUS[res.status] ?? 'bad', res.status);
+    return res;
+  }
+  const ref = `ref=${encodeURIComponent(branch)}`;
+  const existing = new Map();
+  const listing = await call(`contents/${encodePath(folder)}?${ref}`);
+  if (listing.ok) {
+    const entries = await listing.json();
+    for (const f of Array.isArray(entries) ? entries : []) if (f.type === 'file') existing.set(f.name, f.sha);
+  } else if (Object.keys(files).length) {
+    // No folder yet, or no branch either.
+    const head = await call(`git/ref/heads/${encodeURIComponent(branch)}`);
+    if (!head.ok) {
+      const tree = await (await call('git/trees', 'POST', { tree: [{ path: 'README.md', mode: '100644', type: 'blob', content: SHELF_README }] })).json();
+      const commit = await (await call('git/commits', 'POST', { message: 'Doczytania: publiczne półki', tree: tree.sha, parents: [] })).json();
+      await call('git/refs', 'POST', { ref: `refs/heads/${branch}`, sha: commit.sha });
+    }
+  }
+  let written = 0;
+  let deleted = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const sha = existing.get(name);
+    if (sha && sha === (await gitBlobSha(text))) continue;
+    const body = { message: `Doczytania: półka ${folder}/${name}`, content: toBase64(text), branch };
+    if (sha) body.sha = sha;
+    await call(`contents/${encodePath(`${folder}/${name}`)}`, 'PUT', body);
+    written += 1;
+  }
+  for (const [name, sha] of existing) {
+    if (!name.endsWith('.json') || name in files) continue;
+    await call(`contents/${encodePath(`${folder}/${name}`)}`, 'DELETE', { message: `Doczytania: bez półki ${folder}/${name}`, sha, branch });
+    deleted += 1;
+  }
+  return { written, deleted };
 }

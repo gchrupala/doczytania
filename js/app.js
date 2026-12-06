@@ -3,9 +3,22 @@
 
 import { dropTitle, renderMarkdown } from './reader.js';
 import * as S from './store.js';
-import { filePath, fileWebUrl, gitHubRemote, parsePerson, parseRepo, syncOnce, syncPath } from './sync.js';
+import {
+  DEFAULT_SHELF_REPO,
+  filePath,
+  fileWebUrl,
+  gitBlobSha,
+  gitHubRemote,
+  parsePerson,
+  parseRepo,
+  publishShelves,
+  shelfFolder,
+  shelfPageUrl,
+  syncOnce,
+  syncPath,
+} from './sync.js';
 
-const VERSION = '6';
+const VERSION = '7';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -27,6 +40,7 @@ const KIND_MANY = {
   thread: 'Wpisy',
   book: 'Książki',
 };
+const SHELF_STATUS = { read: 'przeczytane', unread: 'do przeczytania', all: 'wszystkie' };
 const STATUS_TABS = [
   ['unread', 'Do przeczytania'],
   ['read', 'Przeczytane'],
@@ -66,6 +80,8 @@ const ui = {
   syncError: null,
   syncConnecting: false,
   importMsg: '',
+  shelfEdit: null, // the id of the shelf being edited, or 'new'
+  shelfDraft: null, // what is typed in the shelf form, kept across redraws
   readerId: null, // the link whose text is open
   readerFor: null, // which text is being loaded (textKey)
   readerHtml: null,
@@ -175,7 +191,7 @@ async function syncNow() {
       },
       now: Date.now(),
     });
-    result = { lastSyncAt: Date.now(), error: null };
+    result = { lastSyncAt: Date.now(), error: null, ...(await publish(config)) };
   } catch (e) {
     // Being offline is not shown as an error; the next change, a return to
     // the app or getting back online tries again.
@@ -193,6 +209,25 @@ async function syncNow() {
     } else {
       watchForMeta();
     }
+  }
+}
+
+// Publishes the public shelves when they differ from what this device
+// published last. Its errors are shown with the shelves; the sync itself
+// went through.
+async function publish(config) {
+  const repo = config.shelfRepo ?? DEFAULT_SHELF_REPO;
+  const folder = shelfFolder(config.person);
+  const files = S.shelfFiles(doc);
+  const hash = await gitBlobSha(S.stableJson({ repo, folder, files }));
+  // A device that never published leaves the files alone until it has a
+  // public shelf: its data may come from an app version without shelves.
+  if (hash === config.publishedHash || (!config.publishedHash && !Object.keys(files).length)) return {};
+  try {
+    await publishShelves({ repo, token: config.token, folder, files });
+    return { publishedHash: hash, publishedAt: Date.now(), publishError: null };
+  } catch (e) {
+    return e?.kind === 'network' ? {} : { publishError: e?.kind ?? 'bad' };
   }
 }
 
@@ -554,6 +589,7 @@ function settingsView() {
     </header>
     ${notices()}
     ${syncSection()}
+    ${shelvesSection()}
     <section>
       <h2>Dodawanie linków</h2>
       <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
@@ -570,6 +606,147 @@ function settingsView() {
       ${ui.importMsg ? `<p class="field-note" role="status">${esc(ui.importMsg)}</p>` : ''}
     </section>
     <p class="version">Doczytania ${VERSION} · linków: ${doc.items.length} · <a href="https://github.com/gchrupala/doczytania" target="_blank" rel="noopener">kod</a></p>`;
+}
+
+// ---------- shelves ----------
+
+const plural = (n, one, few, many) => (n === 1 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
+const countText = (n, kind) => `${n} ${kind === 'book' ? plural(n, 'książka', 'książki', 'książek') : plural(n, 'pozycja', 'pozycje', 'pozycji')}`;
+
+const PUBLISH_ERRORS = {
+  auth: 'GitHub nie przyjął tokena. Mógł wygasnąć; utwórz nowy i połącz ponownie.',
+  forbidden: 'Token nie może zapisywać w repozytorium {repo}.',
+  notFound: 'Nie ma repozytorium {repo} albo token nie ma do niego dostępu.',
+  conflict: 'Pliki półek zmieniały się w trakcie. Spróbuję przy następnej synchronizacji.',
+  bad: 'Publikowanie półek się nie udało.',
+};
+const TOKEN_HELP =
+  ' Dodaj to repozytorium do tokena (Repository access) z uprawnieniem Contents: Read and write: <a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noopener">tokeny na GitHubie</a>.';
+
+function shelfUrl(shelf) {
+  if (!syncConfig || !shelf.public) return null;
+  return shelfPageUrl(new URL('./', location.href).href, syncConfig.shelfRepo ?? DEFAULT_SHELF_REPO, shelfFolder(syncConfig.person), shelf.slug);
+}
+
+function shelvesSection() {
+  const c = syncConfig;
+  const repo = c?.shelfRepo ?? DEFAULT_SHELF_REPO;
+  const rows = doc.shelves.map((shelf) => (ui.shelfEdit === shelf.id ? `<li>${shelfForm(shelf)}</li>` : shelfRow(shelf))).join('');
+  const anyPublic = doc.shelves.some((s) => s.public);
+  let state = '';
+  if (!c) state = anyPublic ? '<p class="field-note">Półki opublikują się po połączeniu synchronizacji z GitHubem.</p>' : '';
+  else if (c.publishError) {
+    const help = c.publishError === 'forbidden' || c.publishError === 'notFound' ? TOKEN_HELP : '';
+    state = `<p class="error" role="alert">${esc((PUBLISH_ERRORS[c.publishError] ?? PUBLISH_ERRORS.bad).replace('{repo}', repo))}${help}</p>`;
+  } else if (c.publishedAt && (anyPublic || c.publishedHash)) {
+    state = `<p class="field-note" role="status">Opublikowano ${esc(ago(c.publishedAt))}. Strona półki pokazuje zmiany po kilku minutach.</p>`;
+  }
+  const repoLine = c && (anyPublic || repo !== DEFAULT_SHELF_REPO)
+    ? `<p class="field-note">Publiczne pliki półek: ${esc(repo)}, gałąź <code>shelves</code>. <button type="button" class="link" data-action="shelf-repo">Zmień</button></p>`
+    : '';
+  return `<section>
+    <h2>Półki</h2>
+    <p class="field-note">Półka to wybrane linki, np. przeczytane książki. Publiczną półkę zobaczy każdy, kto ma do niej link, bez logowania.</p>
+    ${rows ? `<ul class="shelf-list">${rows}</ul>` : ''}
+    ${ui.shelfEdit === 'new' ? shelfForm(null) : `<div class="row"><button class="btn" type="button" data-action="shelf-new">Dodaj półkę</button></div>`}
+    ${state}
+    ${repoLine}
+  </section>`;
+}
+
+function shelfRow(shelf) {
+  const n = S.shelfItems(doc.items, shelf).length;
+  const summary = [
+    shelf.kind ? KIND_MANY[shelf.kind] : 'Wszystkie rodzaje',
+    SHELF_STATUS[shelf.status],
+    ...shelf.tags.map((t) => `#${t}`),
+    shelf.notes ? 'z notatkami' : '',
+    shelf.public ? 'publiczna' : 'prywatna',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const url = shelfUrl(shelf);
+  return `<li class="shelf">
+    <div class="shelf-name"><strong>${esc(shelf.name)}</strong> <span class="count">${esc(countText(n, shelf.kind))}</span></div>
+    <p class="field-note">${esc(summary)}</p>
+    ${url ? `<a class="shelf-link" href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, ''))}</a>` : ''}
+    <div class="row">
+      <button class="btn small" type="button" data-action="shelf-edit" data-value="${esc(shelf.id)}">Zmień</button>
+      ${url ? `<button class="btn small" type="button" data-action="shelf-copy" data-value="${esc(url)}">Kopiuj link</button>` : ''}
+    </div>
+  </li>`;
+}
+
+function shelfForm(shelf) {
+  const d = ui.shelfDraft ?? {
+    name: shelf?.name ?? 'Przeczytane książki',
+    description: shelf?.description ?? '',
+    kind: shelf ? shelf.kind : 'book',
+    status: shelf?.status ?? 'read',
+    tags: (shelf?.tags ?? []).join(', '),
+    notes: shelf?.notes ?? false,
+    public: shelf?.public ?? false,
+    slug: shelf?.slug ?? '',
+  };
+  const kinds = [`<option value="">Wszystkie rodzaje</option>`]
+    .concat(S.KINDS.map((k) => `<option value="${k}"${d.kind === k ? ' selected' : ''}>${KIND_MANY[k]}</option>`))
+    .join('');
+  const statuses = S.SHELF_STATUSES.map((st) => `<option value="${st}"${d.status === st ? ' selected' : ''}>${SHELF_STATUS[st][0].toUpperCase()}${SHELF_STATUS[st].slice(1)}</option>`).join('');
+  return `<form id="shelf-form" class="edit shelf-form" novalidate>
+    <label for="sh-name">Nazwa</label>
+    <input id="sh-name" name="name" type="text" value="${esc(d.name)}">
+    <label for="sh-description">Opis <span class="hint">(widoczny na stronie półki)</span></label>
+    <textarea id="sh-description" name="description" rows="2">${esc(d.description)}</textarea>
+    <label for="sh-kind">Rodzaj</label>
+    <select id="sh-kind" name="kind">${kinds}</select>
+    <label for="sh-status">Linki</label>
+    <select id="sh-status" name="status">${statuses}</select>
+    <label for="sh-tags">Tagi <span class="hint">(tylko linki z tymi tagami; puste: bez względu na tagi)</span></label>
+    <input id="sh-tags" name="tags" type="text" value="${esc(d.tags)}" autocapitalize="off" spellcheck="false">
+    <label class="check-row"><input id="sh-notes" type="checkbox" name="notes"${d.notes ? ' checked' : ''}> Pokaż notatki (np. oceny i recenzje)</label>
+    <label class="check-row"><input id="sh-public" type="checkbox" name="public"${d.public ? ' checked' : ''}> Publiczna: zobaczy ją każdy, kto ma link</label>
+    <label for="sh-slug">Nazwa w adresie <span class="hint">(pusta: z nazwy półki)</span></label>
+    <input id="sh-slug" name="slug" type="text" value="${esc(d.slug)}" autocapitalize="off" spellcheck="false">
+    <div class="sheet-actions">
+      ${shelf ? `<button type="button" class="btn" data-action="shelf-delete" data-value="${esc(shelf.id)}">Usuń</button>` : '<span></span>'}
+      <span class="row">
+        <button type="button" class="btn" data-action="shelf-cancel">Anuluj</button>
+        <button type="submit" class="btn primary">Zapisz</button>
+      </span>
+    </div>
+  </form>`;
+}
+
+function shelfFormValues(form) {
+  const f = new FormData(form);
+  return {
+    name: f.get('name'),
+    description: f.get('description'),
+    kind: f.get('kind'),
+    status: f.get('status'),
+    tags: f.get('tags'),
+    notes: f.has('notes'),
+    public: f.has('public'),
+    slug: f.get('slug'),
+  };
+}
+
+function editShelf(id) {
+  ui.shelfEdit = id;
+  ui.shelfDraft = null;
+  render();
+  document.getElementById('sh-name')?.focus();
+}
+
+function saveShelf(form) {
+  const values = shelfFormValues(form);
+  const now = Date.now();
+  if (ui.shelfEdit === 'new') S.addShelf(doc, values, now);
+  else S.updateShelf(doc, ui.shelfEdit, values, now);
+  ui.shelfEdit = null;
+  ui.shelfDraft = null;
+  persist();
+  render();
 }
 
 function tagsSection(tags) {
@@ -681,6 +858,8 @@ window.addEventListener('popstate', () => {
 function goSettings() {
   ui.view = 'settings';
   ui.confirmDisconnect = false;
+  ui.shelfEdit = null;
+  ui.shelfDraft = null;
   pushNav('settings');
   render();
   window.scrollTo(0, 0);
@@ -1321,6 +1500,46 @@ function onClick(e) {
       render();
       break;
     }
+    case 'shelf-new':
+      editShelf('new');
+      break;
+    case 'shelf-edit':
+      editShelf(value);
+      break;
+    case 'shelf-cancel':
+      ui.shelfEdit = null;
+      ui.shelfDraft = null;
+      render();
+      break;
+    case 'shelf-delete': {
+      const shelf = doc.shelves.find((s) => s.id === value);
+      if (!shelf || !confirm(`Usunąć półkę „${shelf.name}”?${shelf.public ? ' Jej publiczna strona zniknie.' : ''}`)) break;
+      S.deleteShelf(doc, value, Date.now());
+      ui.shelfEdit = null;
+      ui.shelfDraft = null;
+      persist();
+      render();
+      break;
+    }
+    case 'shelf-copy':
+      navigator.clipboard
+        ?.writeText(value)
+        .then(() => toast('Skopiowano link do półki.'))
+        .catch(() => toast('Przeglądarka nie dała dostępu do schowka.'));
+      break;
+    case 'shelf-repo': {
+      const input = prompt('Publiczne repozytorium na pliki półek (właściciel/nazwa):', syncConfig?.shelfRepo ?? DEFAULT_SHELF_REPO);
+      if (input == null || !syncConfig) break;
+      const repo = parseRepo(input);
+      if (!repo) {
+        toast('Wpisz repozytorium jako właściciel/nazwa.');
+        break;
+      }
+      syncConfig = { ...syncConfig, shelfRepo: repo, publishedHash: null, publishError: null };
+      saveSyncConfig();
+      syncNow();
+      break;
+    }
     case 'remove-tag': {
       if (!confirm(`Usunąć tag #${value} ze wszystkich linków?`)) break;
       S.renameTag(doc, value, '', Date.now());
@@ -1337,7 +1556,14 @@ document.body.addEventListener('click', (e) => {
   if (e.target.closest('#toast [data-action="toast"]') && !app.contains(e.target) && !sheet.contains(e.target)) onClick(e);
 });
 
+// The shelf form survives redraws (a sync in the background) as typed.
+const keepShelfDraft = (e) => {
+  if (e.target.form?.id === 'shelf-form') ui.shelfDraft = shelfFormValues(e.target.form);
+};
+app.addEventListener('change', keepShelfDraft);
+
 app.addEventListener('input', (e) => {
+  keepShelfDraft(e);
   if (e.target.id !== 'q') return;
   ui.query = e.target.value;
   renderResults();
@@ -1363,6 +1589,8 @@ app.addEventListener('submit', (e) => {
     const shared = S.extractShared({ text: ui.query });
     if (shared && !/\s/.test(ui.query.trim())) addLink(shared);
     else document.getElementById('q')?.blur();
+  } else if (e.target.id === 'shelf-form') {
+    saveShelf(e.target);
   } else if (e.target.id === 'sync-form') {
     connectSync(
       document.getElementById('sync-repo').value,

@@ -12,6 +12,16 @@ Adres: https://grzegorz.chrupala.me/doczytania/ (GitHub Pages; `gchrupala.github
 - **PDF-y do czytania na telefonie.** Plik PDF można udostępnić do Doczytań (Android), dodać przyciskiem z kartką u góry albo przeciągnąć na listę (komputer). Z PDF-a, także z linku do PDF-a albo do arXiv, GitHub robi tekst, który dopasowuje się do szerokości ekranu (przycisk „Czytaj”). Tekst ma nagłówki, listy i tabele, a rysunki i tabele z PDF-a są w nim jako obrazki; wzory bywają zniekształcone. To samo ze stronami, które nie mają wersji na telefon (bez znacznika `viewport`): GitHub wyciąga z nich tekst artykułu z obrazkami. Raz otwarty działa bez internetu, a aplikacja pamięta, gdzie skończyło się czytanie. Wymaga synchronizacji.
 - **Duplikaty.** Ten sam link dodany drugi raz (także z innymi parametrami śledzącymi, z `www.` albo bez) nie tworzy nowej pozycji, tylko wraca do „Do przeczytania”. Parametry śledzące (`utm_…`, `fbclid` itp.) są usuwane z adresu.
 
+## Półki
+
+Półka to zapisany wybór linków: rodzaj (domyślnie książki), stan (przeczytane, do przeczytania, wszystkie) i tagi, które link musi mieć. Półki zakłada się w ustawieniach. Publiczną półkę widzi każdy, kto ma link, bez logowania, np.:
+
+`https://gchrupala.github.io/doczytania/polka.html?p=grzegorz-chrupala/przeczytane-ksiazki`
+
+Strona pokazuje tytuł, autora, rok, opis i datę przeczytania, a notatki (np. oceny i recenzje z Goodreads) tylko wtedy, gdy półka ma włączone „Pokaż notatki”. Tagi, pliki PDF i teksty do czytania nie trafiają na półkę.
+
+Jak to działa: po każdej synchronizacji aplikacja zapisuje pliki publicznych półek w publicznym repozytorium, na osobnej gałęzi `shelves` (domyślnie w tym repozytorium): `<imię>/<półka>.json`. `polka.html` czyta je z raw.githubusercontent.com, więc zmiany widać po kilku minutach (pamięć podręczna GitHuba). Token z synchronizacji musi mieć także to repozytorium z uprawnieniem „Contents: Read and write” (ustawienia tokena → Repository access). Gałąź `shelves` aplikacja zakłada sama.
+
 ## Synchronizacja z GitHubem
 
 Tak jak w Myo: dane trafiają do pliku `<imię>/doczytania.json` w prywatnym repozytorium (domyślnie `gchrupala/app-data`), przez API GitHuba i token fine-grained z uprawnieniem „Contents: Read and write”. Wystarczy ten sam token co w Myo; na tym samym urządzeniu formularz sam go podpowiada. Folder z imienia powstaje tak samo jak w Myo i MaxApki.
@@ -48,8 +58,9 @@ npm test    # testy logiki (Node 18+)
 | `index.html`, `styles.css` | strona i wygląd (jasny i ciemny motyw) |
 | `manifest.webmanifest` | instalacja i `share_target` (odbieranie udostępnień na Androidzie) |
 | `js/store.js` | model danych: dodawanie, adresy, rodzaje, tagi, wyszukiwanie, łączenie kopii |
-| `js/sync.js` | synchronizacja z plikiem w repozytorium GitHub, wysyłanie PDF-ów i pobieranie tekstów |
+| `js/sync.js` | synchronizacja z plikiem w repozytorium GitHub, wysyłanie PDF-ów, pobieranie tekstów i publikowanie półek |
 | `js/reader.js` | Markdown → HTML w widoku czytania (tylko to, co pisze pymupdf4llm; reszta jest escapowana) |
+| `polka.html`, `js/polka.js` | publiczna strona półki (czyta pliki z gałęzi `shelves`) |
 | `js/app.js` | widoki i obsługa zdarzeń |
 | `sw.js` | praca bez internetu, odbieranie udostępnionych plików |
 | `test/` | testy `node --test` dla `store.js`, `sync.js` i `reader.js` |

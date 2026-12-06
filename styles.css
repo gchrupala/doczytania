@@ -895,3 +895,59 @@ body.dropping main {
   max-width: 36em;
   margin: 2.5em auto 0;
 }
+
+/* ---------- shelves ---------- */
+
+.shelf-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shelf-list > li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.shelf-list .field-note {
+  margin: 2px 0 0;
+}
+
+.shelf-link {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+
+.shelf-form .sheet-actions .row {
+  margin: 0;
+}
+
+/* The public page of a shelf (polka.html). */
+
+.shelf-header {
+  padding: 18px 0 6px;
+}
+
+.shelf-header h1 {
+  margin: 0;
+  font: 700 1.6rem/1.2 var(--serif);
+}
+
+.shelf-desc {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}
+
+.shelf-page .search {
+  margin-top: 12px;
+}
+
+.shelf-page .search input {
+  padding-left: 14px;
+}
+
+.shelf-item {
+  grid-template-columns: 1fr;
+}

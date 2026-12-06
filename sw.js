@@ -3,7 +3,7 @@
 // Bump VERSION with every change to the app files. The browser then installs
 // this worker again with the new files, and the page reloads into them
 // (see the controllerchange handler in js/app.js).
-const VERSION = 'v8';
+const VERSION = 'v9';
 const PREFIX = 'doczytania-app-';
 const APP_CACHE = `${PREFIX}${VERSION}`;
 const APP_FILES = [
@@ -14,6 +14,8 @@ const APP_FILES = [
   'js/reader.js',
   'js/store.js',
   'js/sync.js',
+  'polka.html',
+  'js/polka.js',
   'manifest.webmanifest',
   'icons/icon.svg',
   'icons/icon-192.png',
@@ -42,8 +44,8 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Pages opened with parameters (?url=… from sharing) are all the same page:
-// they are served and stored as './', so the cache does not grow per link.
+// Pages opened with parameters (?url=… from sharing, ?p=… for a shelf) are
+// stored without them, so the cache does not grow per link.
 async function staleWhileRevalidate(request, key) {
   const cache = await caches.open(APP_CACHE);
   const cached = await cache.match(key, { ignoreSearch: true });
@@ -98,6 +100,8 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  const key = request.mode === 'navigate' ? new URL('./', self.registration.scope).href : request;
+  // The shelf page is a page of its own; every other page is the app.
+  const page = url.pathname.endsWith('/polka.html') ? 'polka.html' : './';
+  const key = request.mode === 'navigate' ? new URL(page, self.registration.scope).href : request;
   event.respondWith(staleWhileRevalidate(request, key));
 });

@@ -3,7 +3,7 @@
 // passed in as an argument.
 //
 // The whole state is one document, the same one that is synced:
-//   { doczytania: 1, items: [Item], tombstones: { id: deletedAt } }
+//   { doczytania: 1, items: [Item], shelves: [Shelf], tombstones: { id: deletedAt } }
 // Item:
 //   id, url, title (typed or shared, may be ''), note, tags [string],
 //   kind ('' = guessed from the address), status ('unread' | 'read'),
@@ -16,6 +16,7 @@
 //       mobile: false for a page without a phone version (no viewport),
 //       reflow: the text for reading of a PDF or of such a page,
 //               { path, words, pages (PDFs only), at } or { error, attempts, at } }
+// Shelf: see the shelves section below.
 
 export const DOC_VERSION = 1;
 export const STORAGE_KEY = 'doczytania:v1';
@@ -26,7 +27,7 @@ export const STATUSES = ['unread', 'read'];
 const MAX_TAGS = 20;
 const MAX_TEXT = 2000;
 
-export const emptyDoc = () => ({ doczytania: DOC_VERSION, items: [], tombstones: {} });
+export const emptyDoc = () => ({ doczytania: DOC_VERSION, items: [], shelves: [], tombstones: {} });
 
 // ---------- addresses ----------
 
@@ -373,6 +374,135 @@ export function filterItems(items, { query = '', status = 'all', kind = '', tag 
   return out.sort((a, b) => when(b) - when(a) || (a.id < b.id ? 1 : -1));
 }
 
+// ---------- shelves ----------
+//
+// A shelf is a saved choice of links, such as the books read, that can be
+// published as a page anyone with the address can see (see js/sync.js and
+// polka.html). Shelf:
+//   id, name, slug (its name in the public address), description,
+//   kind ('' = any), status ('read' | 'unread' | 'all'),
+//   tags [string] (a link needs all of them), notes (publish the notes),
+//   public, createdAt, updatedAt
+
+export const SHELF_STATUSES = ['read', 'unread', 'all'];
+export const SHELF_FORMAT = 1;
+
+// "Przeczytane książki 2026" -> "przeczytane-ksiazki-2026": for addresses.
+export function slugify(input) {
+  return fold(input)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 60)
+    .replace(/-+$/, '');
+}
+
+function uniqueSlug(doc, wanted, exceptId) {
+  const base = slugify(wanted) || 'polka';
+  const taken = new Set(doc.shelves.filter((s) => s.id !== exceptId).map((s) => s.slug));
+  let slug = base;
+  for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
+  return slug;
+}
+
+function applyShelfPatch(shelf, patch) {
+  if ('name' in patch) shelf.name = String(patch.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Półka';
+  if ('description' in patch) shelf.description = String(patch.description ?? '').trim().slice(0, 500);
+  if ('kind' in patch) shelf.kind = KINDS.includes(patch.kind) ? patch.kind : '';
+  if ('status' in patch) shelf.status = SHELF_STATUSES.includes(patch.status) ? patch.status : 'all';
+  if ('tags' in patch) shelf.tags = parseTags(patch.tags);
+  if ('notes' in patch) shelf.notes = Boolean(patch.notes);
+  if ('public' in patch) shelf.public = Boolean(patch.public);
+}
+
+// A new shelf; without fields, the books read. The slug comes from the
+// name unless one is given, and is unique among the shelves.
+export function addShelf(doc, fields, now, random) {
+  const shelf = {
+    id: newId(now, random),
+    name: '',
+    slug: '',
+    description: '',
+    kind: 'book',
+    status: 'read',
+    tags: [],
+    notes: false,
+    public: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  applyShelfPatch(shelf, { name: 'Przeczytane książki', ...fields });
+  shelf.slug = uniqueSlug(doc, fields?.slug || shelf.name, shelf.id);
+  doc.shelves.push(shelf);
+  return shelf;
+}
+
+// Changes the fields in patch; stamps updatedAt when anything changed. An
+// empty slug in patch makes one from the name.
+export function updateShelf(doc, id, patch, now) {
+  const shelf = doc.shelves.find((s) => s.id === id);
+  if (!shelf) return null;
+  const next = { ...shelf };
+  applyShelfPatch(next, patch);
+  if ('slug' in patch) next.slug = uniqueSlug(doc, patch.slug || next.name, id);
+  if (stableJson(next) === stableJson(shelf)) return shelf;
+  next.updatedAt = Math.max(now, shelf.updatedAt + 1);
+  Object.assign(shelf, next);
+  return shelf;
+}
+
+// Deletes a shelf and leaves a tombstone, as for links.
+export function deleteShelf(doc, id, now) {
+  const i = doc.shelves.findIndex((s) => s.id === id);
+  if (i < 0) return null;
+  const [shelf] = doc.shelves.splice(i, 1);
+  doc.tombstones[id] = now;
+  return shelf;
+}
+
+// The links on a shelf, newest first (read ones by when they were read).
+// Sent files are left out: their address is in the private repository.
+export function shelfItems(items, shelf) {
+  return filterItems(
+    items.filter((i) => !i.file && shelf.tags.every((t) => i.tags.includes(t))),
+    { status: shelf.status, kind: shelf.kind },
+  );
+}
+
+// What a public shelf shows: no tags, ids, page texts or private files; the
+// notes only when the shelf says so. The same document gives the same
+// result on every device, so they do not publish over each other.
+export function publicShelf(items, shelf) {
+  const list = shelfItems(items, shelf);
+  let changedAt = shelf.updatedAt;
+  const out = list.map((i) => {
+    const m = i.meta ?? {};
+    changedAt = Math.max(changedAt, i.readAt ?? 0, i.addedAt);
+    const x = { title: titleOf(i), url: i.url, kind: kindOf(i), status: i.status, addedAt: i.addedAt };
+    if (i.readAt) x.readAt = i.readAt;
+    if (m.author) x.author = m.author;
+    if (m.date) x.date = m.date;
+    if (m.site) x.site = m.site;
+    if (m.description) x.description = m.description.slice(0, 300);
+    if (shelf.notes && i.note) x.note = i.note;
+    return x;
+  });
+  const doc = { doczytaniaShelf: SHELF_FORMAT, name: shelf.name, kind: shelf.kind, status: shelf.status, changedAt, items: out };
+  if (shelf.description) doc.description = shelf.description;
+  return doc;
+}
+
+// The files of the public shelves: { "<slug>.json": text }. Of two shelves
+// with the same slug (made on two devices at once) the older one wins.
+export function shelfFiles(doc) {
+  const files = {};
+  const shelves = doc.shelves.filter((s) => s.public).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  for (const shelf of shelves) {
+    const name = `${shelf.slug}.json`;
+    if (!(name in files)) files[name] = `${JSON.stringify(publicShelf(doc.items, shelf), null, 1)}\n`;
+  }
+  return files;
+}
+
 // ---------- reading, checking and saving the document ----------
 
 const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);
@@ -399,6 +529,25 @@ function parseReflow(r) {
   if (typeof r.error === 'string' && r.error) out.error = r.error.slice(0, 300);
   for (const k of ['words', 'pages', 'attempts']) if (Number.isFinite(r[k])) out[k] = r[k];
   return out.path || out.error ? out : undefined;
+}
+
+function parseShelf(x) {
+  if (!isObj(x) || typeof x.id !== 'string' || !x.id) return null;
+  const updatedAt = num(x.updatedAt) ?? 0;
+  const shelf = { id: x.id, name: '', slug: '', description: '', kind: '', status: 'all', tags: [], notes: false, public: false };
+  applyShelfPatch(shelf, {
+    name: typeof x.name === 'string' ? x.name : '',
+    description: typeof x.description === 'string' ? x.description : '',
+    kind: x.kind,
+    status: x.status,
+    tags: Array.isArray(x.tags) ? x.tags : [],
+    notes: x.notes === true,
+    public: x.public === true,
+  });
+  shelf.slug = slugify(typeof x.slug === 'string' ? x.slug : '') || slugify(shelf.name) || 'polka';
+  shelf.createdAt = num(x.createdAt) ?? updatedAt;
+  shelf.updatedAt = updatedAt;
+  return shelf;
 }
 
 function parseFile(f) {
@@ -450,7 +599,15 @@ export function parseDoc(raw) {
       items.push(item);
     }
   }
-  return { doczytania: DOC_VERSION, items, tombstones };
+  const shelves = [];
+  for (const x of Array.isArray(raw.shelves) ? raw.shelves : []) {
+    const shelf = parseShelf(x);
+    if (shelf && !seen.has(shelf.id) && !(shelf.id in tombstones)) {
+      seen.add(shelf.id);
+      shelves.push(shelf);
+    }
+  }
+  return { doczytania: DOC_VERSION, items, shelves, tombstones };
 }
 
 export function loadDoc(storage) {
@@ -547,7 +704,17 @@ export function mergeDocs(local, remote) {
     byId.set(item.id, other ? mergeItem(other, item) : item);
   }
   const items = dedupe([...byId.values()], tombstones).sort((x, y) => x.addedAt - y.addedAt || (x.id < y.id ? -1 : 1));
-  return { doczytania: DOC_VERSION, items, tombstones };
+  // Shelves: the newer version of each, as for the fields of a link.
+  const shelvesById = new Map();
+  for (const shelf of [...a.shelves, ...b.shelves]) {
+    if (shelf.id in tombstones) continue;
+    const other = shelvesById.get(shelf.id);
+    const newer =
+      !other || shelf.updatedAt > other.updatedAt || (shelf.updatedAt === other.updatedAt && stableJson(shelf) > stableJson(other));
+    if (newer) shelvesById.set(shelf.id, shelf);
+  }
+  const shelves = [...shelvesById.values()].sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1));
+  return { doczytania: DOC_VERSION, items, shelves, tombstones };
 }
 
 // JSON with sorted keys, to compare documents.

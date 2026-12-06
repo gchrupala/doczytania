@@ -149,3 +149,77 @@ test('PDF files: paths, upload as base64, a file already there counts as sent, t
   responses.push([404, {}]);
   await assert.rejects(remote.readText('ja/doczytania/y.md'), (e) => e.kind === 'notFound');
 });
+
+// ---------- public shelves ----------
+
+import { gitBlobSha, pagesRepo, publishShelves, shelfFolder, shelfPageUrl, shelfRawUrl } from '../js/sync.js';
+
+test('shelf addresses: folder in ASCII, the site repository left out of the page address', async () => {
+  assert.equal(shelfFolder('grzegorz-chrupała'), 'grzegorz-chrupala');
+  assert.equal(pagesRepo('https://gchrupala.github.io/doczytania/polka.html?p=a/b'), 'gchrupala/doczytania');
+  assert.equal(pagesRepo('http://localhost:8080/'), null);
+  assert.equal(
+    shelfPageUrl('https://gchrupala.github.io/doczytania/', 'gchrupala/doczytania', 'ja', 'ksiazki'),
+    'https://gchrupala.github.io/doczytania/polka.html?p=ja/ksiazki',
+  );
+  assert.equal(shelfPageUrl('http://localhost:8080/', 'o/r', 'ja', 'ksiazki'), 'http://localhost:8080/polka.html?p=ja/ksiazki&r=o/r');
+  assert.equal(shelfRawUrl('o/r', 'ja/ksiazki'), 'https://raw.githubusercontent.com/o/r/shelves/ja/ksiazki.json');
+  assert.equal(await gitBlobSha('hello\n'), 'ce013625030ba8dba906f756967f9e9ca394464a');
+});
+
+// An in-memory GitHub with one branch-to-be.
+function fakeGitHub({ branch = false, files = {} } = {}) {
+  const gh = { branch, files: { ...files }, calls: [] };
+  gh.fetch = async (url, { method = 'GET', body } = {}) => {
+    const path = url.replace('https://api.github.com/repos/o/r/', '');
+    gh.calls.push(`${method} ${path.replace(/\?.*/, '')}`);
+    const json = (status, data) => ({ ok: status < 300, status, json: async () => data });
+    const b = body ? JSON.parse(body) : {};
+    if (method === 'GET' && path.startsWith('contents/ja?')) {
+      const names = Object.keys(gh.files).filter((n) => n.startsWith('ja/'));
+      if (!gh.branch || !names.length) return json(404, {});
+      return json(200, await Promise.all(names.map(async (n) => ({ type: 'file', name: n.slice(3), sha: await gitBlobSha(gh.files[n]) }))));
+    }
+    if (method === 'GET' && path === 'git/ref/heads/shelves') return json(gh.branch ? 200 : 404, {});
+    if (method === 'POST' && path === 'git/trees') return json(201, { sha: 'tree1' });
+    if (method === 'POST' && path === 'git/commits') return json(201, { sha: 'commit1' });
+    if (method === 'POST' && path === 'git/refs') {
+      gh.branch = true;
+      return json(201, {});
+    }
+    const name = decodeURIComponent(path.replace(/^contents\//, ''));
+    if (method === 'PUT') {
+      assert.equal(b.branch, 'shelves');
+      gh.files[name] = fromBase64(b.content);
+      return json(200, {});
+    }
+    if (method === 'DELETE') {
+      delete gh.files[name];
+      return json(200, {});
+    }
+    return json(500, {});
+  };
+  return gh;
+}
+
+test('publishing creates the branch, writes new and changed shelves, skips unchanged ones and removes others', async () => {
+  const gh = fakeGitHub();
+  const publish = (files) => publishShelves({ repo: 'o/r', token: 't', folder: 'ja', files, fetch: gh.fetch });
+  assert.deepEqual(await publish({}), { written: 0, deleted: 0 });
+  assert.deepEqual(gh.calls, ['GET contents/ja']); // nothing to publish: no branch made
+  assert.deepEqual(await publish({ 'a.json': 'A\n', 'b.json': 'Ż\n' }), { written: 2, deleted: 0 });
+  assert.equal(gh.branch, true);
+  assert.deepEqual(gh.files, { 'ja/a.json': 'A\n', 'ja/b.json': 'Ż\n' });
+  gh.calls = [];
+  assert.deepEqual(await publish({ 'a.json': 'A\n', 'b.json': 'Ż\n' }), { written: 0, deleted: 0 });
+  assert.deepEqual(gh.calls, ['GET contents/ja']);
+  assert.deepEqual(await publish({ 'a.json': 'A2\n' }), { written: 1, deleted: 1 });
+  assert.deepEqual(gh.files, { 'ja/a.json': 'A2\n' });
+});
+
+test('publishing without access to the repository says so', async () => {
+  const fetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
+  await assert.rejects(publishShelves({ repo: 'o/r', token: 't', folder: 'ja', files: { 'a.json': '{}' }, fetch }), (e) => e.kind === 'notFound');
+  const forbidden = async (url, { method = 'GET' } = {}) => ({ ok: method === 'GET', status: method === 'GET' ? 200 : 403, json: async () => [] });
+  await assert.rejects(publishShelves({ repo: 'o/r', token: 't', folder: 'ja', files: { 'a.json': '{}' }, fetch: forbidden }), (e) => e.kind === 'forbidden');
+});

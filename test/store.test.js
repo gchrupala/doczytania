@@ -279,3 +279,77 @@ test('a page without a phone version waits for a text; one with a phone version 
   // A PDF behind a redirect stays a PDF, whatever the page says.
   assert.equal(S.textSource({ ...base, meta: { fetchedAt: min(1), mobile: false, finalUrl: 'https://example.org/a.pdf' } }), 'pdf');
 });
+
+// ---------- shelves ----------
+
+function library() {
+  const doc = S.emptyDoc();
+  const add = (url, fields, status, at) => {
+    const { item } = S.addItem(doc, { url, ...fields }, min(at), rnd);
+    if (status === 'read') S.updateItem(doc, item.id, { status: 'read' }, min(at + 1));
+    return item;
+  };
+  add('https://www.goodreads.com/book/show/1', { title: 'Middlemarch', note: '★★★★★', tags: ['klasyka'] }, 'read', 1);
+  add('https://www.goodreads.com/book/show/2', { title: 'Patria' }, 'read', 3);
+  add('https://www.goodreads.com/book/show/3', { title: 'Artemis', tags: ['klasyka'] }, 'unread', 5);
+  add('https://example.com/blog/post', { title: 'Wpis' }, 'read', 7);
+  return doc;
+}
+
+test('slugs: ASCII from Polish names, unique among shelves', () => {
+  assert.equal(S.slugify(' Przeczytane książki — 2026! '), 'przeczytane-ksiazki-2026');
+  assert.equal(S.slugify('Łódź'), 'lodz');
+  const doc = S.emptyDoc();
+  const a = S.addShelf(doc, {}, min(0), rnd);
+  const b = S.addShelf(doc, {}, min(1), rnd);
+  assert.deepEqual([a.name, a.slug, a.kind, a.status, a.public], ['Przeczytane książki', 'przeczytane-ksiazki', 'book', 'read', false]);
+  assert.equal(b.slug, 'przeczytane-ksiazki-2');
+  S.updateShelf(doc, b.id, { slug: 'Do przeczytania' }, min(2));
+  assert.equal(b.slug, 'do-przeczytania');
+  S.updateShelf(doc, b.id, { slug: '', name: 'Ulubione' }, min(3));
+  assert.equal(b.slug, 'ulubione');
+  assert.equal(S.updateShelf(doc, b.id, { name: 'Ulubione' }, min(9)).updatedAt, min(3));
+});
+
+test('a shelf holds the links of its kind, status and tags, newest first; sent files stay out', () => {
+  const doc = library();
+  const titles = (fields) => S.shelfItems(doc.items, S.addShelf(doc, fields, min(10), rnd)).map((i) => i.title);
+  assert.deepEqual(titles({}), ['Patria', 'Middlemarch']);
+  assert.deepEqual(titles({ status: 'all', tags: 'klasyka' }), ['Artemis', 'Middlemarch']);
+  assert.deepEqual(titles({ kind: '', status: 'read' }), ['Wpis', 'Patria', 'Middlemarch']);
+  S.addFile(doc, { name: 'a.pdf', size: 1, sha256: 'ab' }, (id) => `https://github.com/o/r/blob/HEAD/${id}.pdf`, min(11), rnd);
+  assert.deepEqual(titles({ kind: '', status: 'unread' }), ['Artemis']);
+});
+
+test('the public shelf shows no tags or ids, notes only when asked, and is the same on every device', () => {
+  const doc = library();
+  const shelf = S.addShelf(doc, { name: 'Książki', description: 'Co czytam' }, min(10), rnd);
+  const pub = S.publicShelf(doc.items, shelf);
+  assert.equal(pub.doczytaniaShelf, 1);
+  assert.deepEqual([pub.name, pub.description, pub.kind, pub.status], ['Książki', 'Co czytam', 'book', 'read']);
+  assert.deepEqual(Object.keys(pub.items[1]).sort(), ['addedAt', 'kind', 'readAt', 'status', 'title', 'url']);
+  S.updateShelf(doc, shelf.id, { notes: true }, min(11));
+  assert.equal(S.publicShelf(doc.items, shelf).items[1].note, '★★★★★');
+  // Copies of the document give the same files; only public shelves are files.
+  S.updateShelf(doc, shelf.id, { public: true }, min(12));
+  S.addShelf(doc, { name: 'Prywatna' }, min(13), rnd);
+  const files = S.shelfFiles(doc);
+  assert.deepEqual(Object.keys(files), ['ksiazki.json']);
+  assert.deepEqual(S.shelfFiles(S.parseDoc(JSON.parse(JSON.stringify(doc)))), files);
+});
+
+test('shelves merge by id, the newer edit wins, deleted ones stay deleted, old data without shelves load', () => {
+  const phone = library();
+  const shelf = S.addShelf(phone, { name: 'Książki' }, min(10), rnd);
+  const laptop = S.mergeDocs(S.emptyDoc(), phone);
+  S.updateShelf(laptop, shelf.id, { public: true }, min(12));
+  S.updateShelf(phone, shelf.id, { name: 'Moje książki' }, min(11));
+  let merged = S.mergeDocs(phone, laptop);
+  assert.deepEqual([merged.shelves.length, merged.shelves[0].name, merged.shelves[0].public], [1, 'Książki', true]);
+  S.deleteShelf(phone, shelf.id, min(13));
+  merged = S.mergeDocs(laptop, phone);
+  assert.equal(merged.shelves.length, 0);
+  assert.deepEqual(S.parseDoc({ items: [] }).shelves, []);
+  const parsed = S.parseDoc({ items: [], shelves: [{ id: 'x', name: '  ', slug: 'Zła Nazwa', kind: 'zzz', status: '?', updatedAt: 5 }] }).shelves[0];
+  assert.deepEqual([parsed.name, parsed.slug, parsed.kind, parsed.status, parsed.public], ['Półka', 'zla-nazwa', '', 'all', false]);
+});
