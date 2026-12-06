@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '9';
+const VERSION = '10';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -430,8 +430,12 @@ function itemView(item) {
   const tags = item.tags.length
     ? `<div class="item-tags">${item.tags.map((t) => `<button type="button" class="tag" data-action="tag" data-value="${esc(t)}">#${esc(t)}</button>`).join('')}</div>`
     : '';
-  return `<li class="item${read ? ' read' : ''}" data-id="${esc(item.id)}">
+  const cover = item.meta?.cover && !brokenCovers.has(item.meta.cover)
+    ? `<img class="item-cover" src="${esc(item.meta.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    : '';
+  return `<li class="item${read ? ' read' : ''}${cover ? ' with-cover' : ''}" data-id="${esc(item.id)}">
     <button type="button" class="check" data-action="toggle" aria-pressed="${read}" aria-label="${read ? 'Przywróć do przeczytania' : 'Oznacz jako przeczytane'}" title="${read ? 'Przywróć do przeczytania' : 'Przeczytane'}">${ICON.check}</button>
+    ${cover}
     <div class="item-body">
       <a class="item-title" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(S.titleOf(item))}</a>
       <p class="item-info">${info}</p>
@@ -443,6 +447,17 @@ function itemView(item) {
     <button type="button" class="icon-btn small edit" data-action="edit" aria-label="Edytuj" title="Edytuj">${ICON.edit}</button>
   </li>`;
 }
+
+// Book covers that did not load (offline, gone, or an empty pixel): not
+// shown again until the app is opened anew.
+const brokenCovers = new Set();
+function dropCover(img) {
+  brokenCovers.add(img.getAttribute('src'));
+  img.closest('.item')?.classList.remove('with-cover');
+  img.remove();
+}
+app.addEventListener('error', (e) => e.target.classList?.contains('item-cover') && dropCover(e.target), true);
+app.addEventListener('load', (e) => e.target.classList?.contains('item-cover') && e.target.naturalWidth < 5 && dropCover(e.target), true);
 
 // "Read" for a link with a text; for a sent file, where its text is.
 function textButton(item) {
