@@ -163,7 +163,11 @@ export const stars = (n) => '★'.repeat(n) + '☆'.repeat(5 - n);
 
 // ---------- titles and descriptions for display ----------
 
-export const titleOf = (item) => item.title || item.meta?.title || item.file?.name || prettyUrl(item.url);
+// A shared PDF often comes titled with its file name ("2601.05705.pdf");
+// the page's own title is better then.
+const FILE_NAME = /^[^\s/]+\.(pdf|epub|djvu|docx?|odt|rtf|txt|md|html?)$/i;
+export const titleOf = (item) =>
+  (FILE_NAME.test(item.title) && item.meta?.title) || item.title || item.meta?.title || item.file?.name || prettyUrl(item.url);
 export const descriptionOf = (item) => item.meta?.description || '';
 
 // The author for display: page labels that are not names go, and long

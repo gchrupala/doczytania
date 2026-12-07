@@ -208,6 +208,13 @@ test('renaming and removing tags', () => {
   assert.deepEqual(doc.items[0].tags, ['uczenie maszynowe']);
 });
 
+test('a file name as title gives way to the page title', () => {
+  const item = { url: 'https://arxiv.org/pdf/2601.05705', title: '2601.05705.pdf', meta: { title: 'Logic-Parametric NLI' } };
+  assert.equal(S.titleOf(item), 'Logic-Parametric NLI');
+  assert.equal(S.titleOf({ ...item, meta: {} }), '2601.05705.pdf');
+  assert.equal(S.titleOf({ ...item, title: 'Mój tytuł.pdf' }), 'Mój tytuł.pdf');
+});
+
 test('a PDF file is added once, keeps its address and shows its name until there is a title', () => {
   const doc = S.emptyDoc();
   const sha256 = 'a'.repeat(64);
