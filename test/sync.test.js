@@ -172,34 +172,63 @@ test('shelf addresses: folder in ASCII, the site repository left out of the page
   assert.equal(await gitBlobSha('hello\n'), 'ce013625030ba8dba906f756967f9e9ca394464a');
 });
 
-// An in-memory GitHub with one branch-to-be.
-function fakeGitHub({ branch = false, files = {} } = {}) {
-  const gh = { branch, files: { ...files }, calls: [] };
+// An in-memory GitHub repository: a main branch and maybe a shelves branch.
+// Trees are { path: text }.
+function fakeGitHub() {
+  const gh = { trees: { t0: { 'index.html': 'app' } }, commits: { c0: { tree: 't0', parents: [] } }, refs: { main: 'c0' }, calls: [] };
+  let n = 0;
+  const id = (p) => `${p}${(n += 1)}`;
+  gh.commit = (files, parents = []) => {
+    const t = id('t');
+    gh.trees[t] = { ...files };
+    const c = id('c');
+    gh.commits[c] = { tree: t, parents };
+    return c;
+  };
+  gh.files = (branch = 'shelves') => (gh.refs[branch] ? gh.trees[gh.commits[gh.refs[branch]].tree] : null);
   gh.fetch = async (url, { method = 'GET', body } = {}) => {
     const path = url.replace('https://api.github.com/repos/o/r/', '');
     gh.calls.push(`${method} ${path.replace(/\?.*/, '')}`);
     const json = (status, data) => ({ ok: status < 300, status, json: async () => data });
     const b = body ? JSON.parse(body) : {};
-    if (method === 'GET' && path.startsWith('contents/ja?')) {
-      const names = Object.keys(gh.files).filter((n) => n.startsWith('ja/'));
-      if (!gh.branch || !names.length) return json(404, {});
-      return json(200, await Promise.all(names.map(async (n) => ({ type: 'file', name: n.slice(3), sha: await gitBlobSha(gh.files[n]) }))));
+    let m;
+    if (method === 'GET' && path === 'git/ref/heads/shelves') {
+      return gh.refs.shelves ? json(200, { object: { sha: gh.refs.shelves } }) : json(404, {});
     }
-    if (method === 'GET' && path === 'git/ref/heads/shelves') return json(gh.branch ? 200 : 404, {});
-    if (method === 'POST' && path === 'git/trees') return json(201, { sha: 'tree1' });
-    if (method === 'POST' && path === 'git/commits') return json(201, { sha: 'commit1' });
+    if (method === 'GET' && (m = path.match(/^git\/commits\/(\w+)$/))) {
+      const c = gh.commits[m[1]];
+      return c ? json(200, { sha: m[1], tree: { sha: c.tree }, parents: c.parents.map((sha) => ({ sha })) }) : json(404, {});
+    }
+    if (method === 'GET' && (m = path.match(/^contents\/ja\?ref=(\w+)$/))) {
+      const files = gh.trees[gh.commits[m[1]].tree];
+      const names = Object.keys(files).filter((p) => p.startsWith('ja/'));
+      if (!names.length) return json(404, {});
+      return json(200, await Promise.all(names.map(async (p) => ({ type: 'file', name: p.slice(3), sha: await gitBlobSha(files[p]) }))));
+    }
+    if (method === 'POST' && path === 'git/trees') {
+      const files = b.base_tree ? { ...gh.trees[b.base_tree] } : {};
+      for (const e of b.tree) {
+        assert.equal(e.mode, '100644');
+        if (e.sha === null) delete files[e.path];
+        else files[e.path] = e.content;
+      }
+      const t = id('t');
+      gh.trees[t] = files;
+      return json(201, { sha: t });
+    }
+    if (method === 'POST' && path === 'git/commits') {
+      const c = id('c');
+      gh.commits[c] = { tree: b.tree, parents: b.parents };
+      return json(201, { sha: c });
+    }
     if (method === 'POST' && path === 'git/refs') {
-      gh.branch = true;
+      assert.ok(!gh.refs.shelves);
+      gh.refs[b.ref.replace('refs/heads/', '')] = b.sha;
       return json(201, {});
     }
-    const name = decodeURIComponent(path.replace(/^contents\//, ''));
-    if (method === 'PUT') {
-      assert.equal(b.branch, 'shelves');
-      gh.files[name] = fromBase64(b.content);
-      return json(200, {});
-    }
-    if (method === 'DELETE') {
-      delete gh.files[name];
+    if (method === 'PATCH' && path === 'git/refs/heads/shelves') {
+      assert.equal(b.force, true);
+      gh.refs.shelves = b.sha;
       return json(200, {});
     }
     return json(500, {});
@@ -207,24 +236,43 @@ function fakeGitHub({ branch = false, files = {} } = {}) {
   return gh;
 }
 
-test('publishing creates the branch, writes new and changed shelves, skips unchanged ones and removes others', async () => {
+test('publishing creates the branch, writes new and changed shelves, removes others and keeps no history', async () => {
   const gh = fakeGitHub();
   const publish = (files) => publishShelves({ repo: 'o/r', token: 't', folder: 'ja', files, fetch: gh.fetch });
+  const history = () => gh.commits[gh.refs.shelves].parents.length;
   assert.deepEqual(await publish({}), { written: 0, deleted: 0 });
-  assert.deepEqual(gh.calls, ['GET contents/ja']); // nothing to publish: no branch made
+  assert.deepEqual(gh.calls, ['GET git/ref/heads/shelves']); // nothing to publish: no branch made
   assert.deepEqual(await publish({ 'a.json': 'A\n', 'b.json': 'Ż\n' }), { written: 2, deleted: 0 });
-  assert.equal(gh.branch, true);
-  assert.deepEqual(gh.files, { 'ja/a.json': 'A\n', 'ja/b.json': 'Ż\n' });
+  assert.deepEqual(Object.keys(gh.files()).sort(), ['README.md', 'ja/a.json', 'ja/b.json']);
+  assert.equal(gh.files()['ja/b.json'], 'Ż\n');
+  assert.equal(history(), 0);
   gh.calls = [];
   assert.deepEqual(await publish({ 'a.json': 'A\n', 'b.json': 'Ż\n' }), { written: 0, deleted: 0 });
-  assert.deepEqual(gh.calls, ['GET contents/ja']);
+  assert.deepEqual(gh.calls, ['GET git/ref/heads/shelves', `GET git/commits/${gh.refs.shelves}`, 'GET contents/ja']);
+  // Someone else's folder, added on top of ours (as older app versions did).
+  gh.refs.shelves = gh.commit({ ...gh.files(), 'ty/x.json': 'X\n' }, [gh.refs.shelves]);
   assert.deepEqual(await publish({ 'a.json': 'A2\n' }), { written: 1, deleted: 1 });
-  assert.deepEqual(gh.files, { 'ja/a.json': 'A2\n' });
+  assert.deepEqual(gh.files(), { 'README.md': gh.files()['README.md'], 'ja/a.json': 'A2\n', 'ty/x.json': 'X\n' });
+  assert.equal(history(), 0);
+  // Nothing changed, but there is history to drop.
+  gh.refs.shelves = gh.commit(gh.files(), [gh.refs.shelves]);
+  const before = gh.files();
+  assert.deepEqual(await publish({ 'a.json': 'A2\n' }), { written: 0, deleted: 0 });
+  assert.deepEqual(gh.files(), before);
+  assert.equal(history(), 0);
+  // The other branches are not touched.
+  assert.equal(gh.refs.main, 'c0');
+  assert.ok(gh.calls.every((c) => !c.includes('main')));
 });
 
 test('publishing without access to the repository says so', async () => {
   const fetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
   await assert.rejects(publishShelves({ repo: 'o/r', token: 't', folder: 'ja', files: { 'a.json': '{}' }, fetch }), (e) => e.kind === 'notFound');
-  const forbidden = async (url, { method = 'GET' } = {}) => ({ ok: method === 'GET', status: method === 'GET' ? 200 : 403, json: async () => [] });
+  // A public repository the token can read but not write.
+  const reads = { 'git/ref/heads/shelves': { object: { sha: 'c1' } }, 'git/commits/c1': { tree: { sha: 't1' }, parents: [] } };
+  const forbidden = async (url, { method = 'GET' } = {}) => {
+    const path = url.replace('https://api.github.com/repos/o/r/', '').replace(/\?.*/, '');
+    return method === 'GET' ? { ok: true, status: 200, json: async () => reads[path] ?? [] } : { ok: false, status: 403, json: async () => ({}) };
+  };
   await assert.rejects(publishShelves({ repo: 'o/r', token: 't', folder: 'ja', files: { 'a.json': '{}' }, fetch: forbidden }), (e) => e.kind === 'forbidden');
 });

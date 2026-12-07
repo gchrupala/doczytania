@@ -20,7 +20,7 @@ Półka to zapisany wybór linków: rodzaj (domyślnie książki), stan (przeczy
 
 Strona pokazuje okładkę (książki), tytuł, autora, rok, opis i datę przeczytania, a notatki (np. oceny i recenzje z Goodreads) tylko wtedy, gdy półka ma włączone „Pokaż notatki”. Tagi, pliki PDF i teksty do czytania nie trafiają na półkę. Linki z tagiem `prywatne` nie trafiają na żadną półkę.
 
-Jak to działa: po każdej synchronizacji aplikacja zapisuje pliki publicznych półek w publicznym repozytorium, na osobnej gałęzi `shelves` (domyślnie w tym repozytorium): `<imię>/<półka>.json`. `polka.html` czyta je z raw.githubusercontent.com, więc zmiany widać po kilku minutach (pamięć podręczna GitHuba). Token z synchronizacji musi mieć także to repozytorium z uprawnieniem „Contents: Read and write” (ustawienia tokena → Repository access). Gałąź `shelves` aplikacja zakłada sama.
+Jak to działa: po każdej synchronizacji aplikacja zapisuje pliki publicznych półek w publicznym repozytorium, na osobnej gałęzi `shelves` (domyślnie w tym repozytorium): `<imię>/<półka>.json`. `polka.html` czyta je z raw.githubusercontent.com, więc zmiany widać po kilku minutach (pamięć podręczna GitHuba). Token z synchronizacji musi mieć także to repozytorium z uprawnieniem „Contents: Read and write” (ustawienia tokena → Repository access). Gałąź `shelves` aplikacja zakłada sama. Gałąź nie ma historii: każda publikacja zastępuje ją jednym nowym commitem, więc to, co zniknie z półki, znika też z repozytorium (GitHub może jeszcze przez jakiś czas pokazywać stary commit pod jego identyfikatorem). Foldery innych osób na tej gałęzi i pozostałe gałęzie zostają bez zmian.
 
 ## Synchronizacja z GitHubem
 

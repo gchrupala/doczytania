@@ -265,8 +265,14 @@ po synchronizacji; strona półki to polka.html w aplikacji.
 `;
 
 // Makes the files in folder exactly `files` ({ name: text }): writes new and
-// changed ones, deletes other .json files. Creates the branch when it is
-// missing. Returns { written, deleted }; throws SyncError.
+// changed ones, deletes other .json files. The branch is replaced by a single
+// new commit each time, so it keeps no history: a link taken off a shelf is
+// gone from the repository too (GitHub can still serve an old commit by its
+// id until it cleans up). Everything else on the branch, such as other
+// people's folders, stays as it is, and other branches are not touched.
+// Creates the branch when it is missing. Two people publishing to one
+// repository at the same moment can undo each other's change until their
+// shelf changes again. Returns { written, deleted }; throws SyncError.
 export async function publishShelves({ repo, token, folder, files, branch = SHELF_BRANCH, fetch: fetchFn = (...a) => globalThis.fetch(...a) }) {
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -289,35 +295,50 @@ export async function publishShelves({ repo, token, folder, files, branch = SHEL
     if (!res.ok && !(method === 'GET' && res.status === 404)) throw new SyncError(KIND_BY_STATUS[res.status] ?? 'bad', res.status);
     return res;
   }
-  const ref = `ref=${encodeURIComponent(branch)}`;
-  const existing = new Map();
-  const listing = await call(`contents/${encodePath(folder)}?${ref}`);
-  if (listing.ok) {
-    const entries = await listing.json();
-    for (const f of Array.isArray(entries) ? entries : []) if (f.type === 'file') existing.set(f.name, f.sha);
-  } else if (Object.keys(files).length) {
-    // No folder yet, or no branch either.
-    const head = await call(`git/ref/heads/${encodeURIComponent(branch)}`);
-    if (!head.ok) {
-      const tree = await (await call('git/trees', 'POST', { tree: [{ path: 'README.md', mode: '100644', type: 'blob', content: SHELF_README }] })).json();
-      const commit = await (await call('git/commits', 'POST', { message: 'Doczytania: publiczne półki', tree: tree.sha, parents: [] })).json();
-      await call('git/refs', 'POST', { ref: `refs/heads/${branch}`, sha: commit.sha });
+  const data = async (res) => {
+    try {
+      return await res.json();
+    } catch {
+      throw new SyncError('bad', res.status);
     }
+  };
+  const ref = `heads/${encodeURIComponent(branch)}`;
+  const head = await call(`git/ref/${ref}`);
+  let base = null;
+  const existing = new Map();
+  if (head.ok) {
+    const sha = (await data(head))?.object?.sha;
+    const commit = sha ? await call(`git/commits/${sha}`) : null;
+    const info = commit?.ok ? await data(commit) : null;
+    if (!info?.tree?.sha) throw new SyncError('bad', commit?.status);
+    base = { tree: info.tree.sha, alone: !info.parents?.length };
+    const listing = await call(`contents/${encodePath(folder)}?ref=${sha}`);
+    if (listing.ok) {
+      const entries = await data(listing);
+      for (const f of Array.isArray(entries) ? entries : []) if (f.type === 'file') existing.set(f.name, f.sha);
+    }
+  } else if (!Object.keys(files).length) {
+    return { written: 0, deleted: 0 };
   }
+  const tree = [];
   let written = 0;
   let deleted = 0;
   for (const [name, text] of Object.entries(files)) {
-    const sha = existing.get(name);
-    if (sha && sha === (await gitBlobSha(text))) continue;
-    const body = { message: `Doczytania: półka ${folder}/${name}`, content: toBase64(text), branch };
-    if (sha) body.sha = sha;
-    await call(`contents/${encodePath(`${folder}/${name}`)}`, 'PUT', body);
+    if (existing.get(name) === (await gitBlobSha(text))) continue;
+    tree.push({ path: `${folder}/${name}`, mode: '100644', type: 'blob', content: text });
     written += 1;
   }
-  for (const [name, sha] of existing) {
+  for (const name of existing.keys()) {
     if (!name.endsWith('.json') || name in files) continue;
-    await call(`contents/${encodePath(`${folder}/${name}`)}`, 'DELETE', { message: `Doczytania: bez półki ${folder}/${name}`, sha, branch });
+    tree.push({ path: `${folder}/${name}`, mode: '100644', type: 'blob', sha: null });
     deleted += 1;
   }
+  // Nothing changed and no history to drop.
+  if (base?.alone && !tree.length) return { written, deleted };
+  if (!base) tree.push({ path: 'README.md', mode: '100644', type: 'blob', content: SHELF_README });
+  const treeSha = tree.length ? (await data(await call('git/trees', 'POST', base ? { base_tree: base.tree, tree } : { tree }))).sha : base.tree;
+  const commit = await data(await call('git/commits', 'POST', { message: 'Doczytania: publiczne półki', tree: treeSha, parents: [] }));
+  if (base) await call(`git/refs/${ref}`, 'PATCH', { sha: commit.sha, force: true });
+  else await call('git/refs', 'POST', { ref: `refs/heads/${branch}`, sha: commit.sha });
   return { written, deleted };
 }
