@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '12';
+const VERSION = '13';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -669,7 +669,7 @@ function shelvesSection() {
     : '';
   return `<section>
     <h2>Półki</h2>
-    <p class="field-note">Półka to wybrane linki, np. przeczytane książki. Publiczną półkę zobaczy każdy, kto ma do niej link, bez logowania.</p>
+    <p class="field-note">Półka to wybrane linki, np. przeczytane książki. Publiczną półkę zobaczy każdy, kto ma do niej link, bez logowania. Linki z tagiem <code>#${S.PRIVATE_TAG}</code> nie trafiają na żadną półkę.</p>
     ${rows ? `<ul class="shelf-list">${rows}</ul>` : ''}
     ${ui.shelfEdit === 'new' ? shelfForm(null) : `<div class="row"><button class="btn" type="button" data-action="shelf-new">Dodaj półkę</button></div>`}
     ${state}

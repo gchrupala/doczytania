@@ -478,11 +478,15 @@ export function deleteShelf(doc, id, now) {
   return shelf;
 }
 
+// Links with this tag never go on a shelf.
+export const PRIVATE_TAG = 'prywatne';
+
 // The links on a shelf, newest first (read ones by when they were read).
 // Sent files are left out: their address is in the private repository.
+// So are links tagged PRIVATE_TAG.
 export function shelfItems(items, shelf) {
   return filterItems(
-    items.filter((i) => !i.file && shelf.tags.every((t) => i.tags.includes(t))),
+    items.filter((i) => !i.file && !i.tags.includes(PRIVATE_TAG) && shelf.tags.every((t) => i.tags.includes(t))),
     { status: shelf.status, kind: shelf.kind },
   );
 }

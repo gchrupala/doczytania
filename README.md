@@ -16,9 +16,9 @@ Adres: https://grzegorz.chrupala.me/doczytania/ (GitHub Pages; `gchrupala.github
 
 Półka to zapisany wybór linków: rodzaj (domyślnie książki), stan (przeczytane, do przeczytania, wszystkie) i tagi, które link musi mieć. Półki zakłada się w ustawieniach. Publiczną półkę widzi każdy, kto ma link, bez logowania, np.:
 
-`https://grzegorz.chrupala.me/doczytania/polka.html?p=grzegorz-chrupala/przeczytane-ksiazki`
+`https://grzegorz.chrupala.me/doczytania/polka.html?p=grzegorz/przeczytane-ksiazki`
 
-Strona pokazuje okładkę (książki), tytuł, autora, rok, opis i datę przeczytania, a notatki (np. oceny i recenzje z Goodreads) tylko wtedy, gdy półka ma włączone „Pokaż notatki”. Tagi, pliki PDF i teksty do czytania nie trafiają na półkę.
+Strona pokazuje okładkę (książki), tytuł, autora, rok, opis i datę przeczytania, a notatki (np. oceny i recenzje z Goodreads) tylko wtedy, gdy półka ma włączone „Pokaż notatki”. Tagi, pliki PDF i teksty do czytania nie trafiają na półkę. Linki z tagiem `prywatne` nie trafiają na żadną półkę.
 
 Jak to działa: po każdej synchronizacji aplikacja zapisuje pliki publicznych półek w publicznym repozytorium, na osobnej gałęzi `shelves` (domyślnie w tym repozytorium): `<imię>/<półka>.json`. `polka.html` czyta je z raw.githubusercontent.com, więc zmiany widać po kilku minutach (pamięć podręczna GitHuba). Token z synchronizacji musi mieć także to repozytorium z uprawnieniem „Contents: Read and write” (ustawienia tokena → Repository access). Gałąź `shelves` aplikacja zakłada sama.
 

@@ -321,6 +321,16 @@ test('a shelf holds the links of its kind, status and tags, newest first; sent f
   assert.deepEqual(titles({ kind: '', status: 'unread' }), ['Artemis']);
 });
 
+test('links tagged prywatne stay off every shelf and its public file', () => {
+  const doc = library();
+  const shelf = S.addShelf(doc, { status: 'all', public: true }, min(10), rnd);
+  const patria = doc.items.find((i) => i.title === 'Patria');
+  S.updateItem(doc, patria.id, { tags: [...patria.tags, '#Prywatne'] }, min(11));
+  assert.deepEqual(S.shelfItems(doc.items, shelf).map((i) => i.title), ['Artemis', 'Middlemarch']);
+  assert.ok(!Object.values(S.shelfFiles(doc)).join('').includes('Patria'));
+  assert.deepEqual(S.shelfItems(doc.items, S.addShelf(doc, { status: 'all', tags: 'prywatne' }, min(12), rnd)), []);
+});
+
 test('the public shelf shows no tags or ids, notes only when asked, and is the same on every device', () => {
   const doc = library();
   const shelf = S.addShelf(doc, { name: 'Książki', description: 'Co czytam' }, min(10), rnd);
