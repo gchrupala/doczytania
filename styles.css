@@ -534,6 +534,50 @@ dialog::backdrop {
   resize: vertical;
 }
 
+.edit .field-label {
+  margin: 14px 0 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.rating {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.star {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  opacity: 0.35;
+  font-size: 1.9rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.star.on {
+  color: #e0a526;
+  opacity: 1;
+}
+
+.rating-clear {
+  margin-left: 10px;
+  font-size: 0.88rem;
+}
+
+.stars {
+  color: #e0a526;
+  letter-spacing: 0.05em;
+}
+
+p.stars {
+  margin: 4px 0 0;
+}
+
 .edit .token {
   font-family: ui-monospace, monospace;
   font-size: 0.85rem;

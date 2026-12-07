@@ -321,6 +321,39 @@ test('a shelf holds the links of its kind, status and tags, newest first; sent f
   assert.deepEqual(titles({ kind: '', status: 'unread' }), ['Artemis']);
 });
 
+test('ratings: their own field, read from a Goodreads note, moved out of it when set', () => {
+  const doc = S.emptyDoc();
+  const { item } = S.addItem(doc, { url: 'https://example.com/b', note: '★★★★☆ (4/5)\n\nVery good.', kind: 'book' }, 1, rnd);
+  assert.equal(S.ratingOf(item), 4);
+  assert.equal(S.noteOf(item), 'Very good.');
+  S.updateItem(doc, item.id, { rating: '5' }, 2);
+  assert.equal(item.rating, 5);
+  assert.equal(item.note, 'Very good.');
+  assert.equal(S.ratingOf(item), 5);
+  S.updateItem(doc, item.id, { rating: 0 }, 3);
+  assert.equal(S.ratingOf(item), 0);
+  assert.ok(!('rating' in item));
+  const { item: only } = S.addItem(doc, { url: 'https://example.com/c', note: '★★☆☆☆ (2/5)' }, 4, rnd);
+  assert.equal(S.noteOf(only), '');
+  assert.equal(S.ratingOf({ note: 'I give it ★★★ (3/5)' }), 0);
+  const back = S.parseDoc(JSON.parse(JSON.stringify({ ...doc, items: [...doc.items, { ...item, id: 'x', url: 'https://example.com/d', rating: 7 }] })));
+  assert.deepEqual(back.items.map((i) => i.rating ?? 0), [0, 0, 0]);
+  S.updateItem(back, back.items[0].id, { rating: 3 }, 5);
+  assert.equal(S.parseDoc(JSON.parse(JSON.stringify(back))).items[0].rating, 3);
+});
+
+test('the public shelf shows ratings apart from notes, both only with notes on', () => {
+  const doc = S.emptyDoc();
+  const a = S.addItem(doc, { url: 'https://example.com/a', title: 'A', note: '★★★☆☆ (3/5)\n\nMeh.', kind: 'book' }, 1, rnd).item;
+  const b = S.addItem(doc, { url: 'https://example.com/b', title: 'B', kind: 'book' }, 2, rnd).item;
+  S.updateItem(doc, a.id, { status: 'read' }, 3);
+  S.updateItem(doc, b.id, { status: 'read', rating: 5 }, 4);
+  const shelf = S.addShelf(doc, { notes: true }, 5, rnd);
+  assert.deepEqual(S.publicShelf(doc.items, shelf).items.map((i) => [i.title, i.rating, i.note]), [['B', 5, undefined], ['A', 3, 'Meh.']]);
+  S.updateShelf(doc, shelf.id, { notes: false }, 6);
+  assert.deepEqual(S.publicShelf(doc.items, shelf).items.map((i) => [i.rating, i.note]), [[undefined, undefined], [undefined, undefined]]);
+});
+
 test('links tagged prywatne stay off every shelf and its public file', () => {
   const doc = library();
   const shelf = S.addShelf(doc, { status: 'all', public: true }, min(10), rnd);

@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '14';
+const VERSION = '15';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -430,9 +430,18 @@ function itemView(item) {
   const site = item.file ? 'Plik' : item.meta?.site || S.domainOf(item.url);
   const author = S.authorOf(item);
   // For a book the author says more than the site it came from.
-  const info = [esc(author), kind === 'book' && author ? '' : esc(site), KIND_ONE[kind], minutes ? `${minutes} min` : '', esc(ago(item.addedAt))]
+  const rating = S.ratingOf(item);
+  const info = [
+    rating ? `<span class="stars" role="img" aria-label="Ocena: ${rating} z 5">${S.stars(rating)}</span>` : '',
+    esc(author),
+    kind === 'book' && author ? '' : esc(site),
+    KIND_ONE[kind],
+    minutes ? `${minutes} min` : '',
+    esc(ago(item.addedAt)),
+  ]
     .filter(Boolean)
     .join(' · ');
+  const note = S.noteOf(item);
   const desc = S.descriptionOf(item);
   const read = item.status === 'read';
   const tags = item.tags.length
@@ -448,7 +457,7 @@ function itemView(item) {
       <a class="item-title" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(S.titleOf(item))}</a>
       <p class="item-info">${info}</p>
       ${desc ? `<p class="item-desc">${esc(desc)}</p>` : ''}
-      ${item.note ? `<p class="item-note">${esc(item.note)}</p>` : ''}
+      ${note ? `<p class="item-note">${esc(note)}</p>` : ''}
       ${tags}
       ${textButton(item)}
     </div>
@@ -551,8 +560,9 @@ function renderSheet() {
     ${suggestions}
     <label for="f-kind">Rodzaj</label>
     <select id="f-kind" name="kind">${kinds}</select>
+    ${ratingField(S.ratingOf(item))}
     <label for="f-note">Notatka</label>
-    <textarea id="f-note" name="note" rows="3">${esc(item.note)}</textarea>
+    <textarea id="f-note" name="note" rows="3">${esc(S.noteOf(item))}</textarea>
     ${urlField}
     <label class="check-row"><input type="checkbox" name="read"${item.status === 'read' ? ' checked' : ''}> Przeczytane</label>
     <div class="sheet-actions">
@@ -565,6 +575,33 @@ function renderSheet() {
     if (ui.editIntro) sheet.querySelector('#f-tags')?.focus();
     else sheet.querySelector('.sheet-head button')?.focus();
   }
+}
+
+// Five stars; tapping the chosen one again takes the rating away.
+function ratingField(rating) {
+  const starButtons = [1, 2, 3, 4, 5]
+    .map((n) => `<button type="button" class="star${n <= rating ? ' on' : ''}" data-action="sheet-rate" data-value="${n}" aria-label="${n} z 5" aria-pressed="${n === rating}">★</button>`)
+    .join('');
+  return `<div class="field-label" id="f-rating-label">Ocena</div>
+    <div class="rating" role="group" aria-labelledby="f-rating-label">
+      <input type="hidden" name="rating" value="${rating}">
+      ${starButtons}
+      <button type="button" class="link rating-clear" data-action="sheet-rate" data-value="0"${rating ? '' : ' hidden'}>Bez oceny</button>
+    </div>`;
+}
+
+function setSheetRating(n) {
+  const box = sheet.querySelector('.rating');
+  const input = box?.querySelector('input[name="rating"]');
+  if (!input) return;
+  const rating = n === Number(input.value) ? 0 : n;
+  input.value = String(rating);
+  for (const b of box.querySelectorAll('.star')) {
+    const v = Number(b.dataset.value);
+    b.classList.toggle('on', v <= rating);
+    b.setAttribute('aria-pressed', String(v === rating));
+  }
+  box.querySelector('.rating-clear').hidden = !rating;
 }
 
 function openEdit(id, intro = '') {
@@ -584,6 +621,7 @@ function saveSheet() {
     tags: f.get('tags'),
     kind: f.get('kind'),
     note: f.get('note'),
+    rating: f.get('rating'),
     status: f.get('read') ? 'read' : 'unread',
   };
   if (f.has('url')) patch.url = f.get('url');
@@ -683,7 +721,7 @@ function shelfRow(shelf) {
     shelf.kind ? KIND_MANY[shelf.kind] : 'Wszystkie rodzaje',
     SHELF_STATUS[shelf.status],
     ...shelf.tags.map((t) => `#${t}`),
-    shelf.notes ? 'z notatkami' : '',
+    shelf.notes ? 'z ocenami i notatkami' : '',
     shelf.public ? 'publiczna' : 'prywatna',
   ]
     .filter(Boolean)
@@ -726,7 +764,7 @@ function shelfForm(shelf) {
     <select id="sh-status" name="status">${statuses}</select>
     <label for="sh-tags">Tagi <span class="hint">(tylko linki z tymi tagami; puste: bez względu na tagi)</span></label>
     <input id="sh-tags" name="tags" type="text" value="${esc(d.tags)}" autocapitalize="off" spellcheck="false">
-    <label class="check-row"><input id="sh-notes" type="checkbox" name="notes"${d.notes ? ' checked' : ''}> Pokaż notatki (np. oceny i recenzje)</label>
+    <label class="check-row"><input id="sh-notes" type="checkbox" name="notes"${d.notes ? ' checked' : ''}> Pokaż oceny i notatki</label>
     <label class="check-row"><input id="sh-public" type="checkbox" name="public"${d.public ? ' checked' : ''}> Publiczna: zobaczy ją każdy, kto ma link</label>
     <label for="sh-slug">Nazwa w adresie <span class="hint">(pusta: z nazwy półki)</span></label>
     <input id="sh-slug" name="slug" type="text" value="${esc(d.slug)}" autocapitalize="off" spellcheck="false">
@@ -1467,6 +1505,9 @@ function onClick(e) {
     case 'sheet-close':
       saveSheet();
       closeSheet();
+      break;
+    case 'sheet-rate':
+      setSheetRating(Number(value));
       break;
     case 'sheet-tag': {
       const input = sheet.querySelector('#f-tags');

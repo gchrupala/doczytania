@@ -8,6 +8,7 @@
 //   id, url, title (typed or shared, may be ''), note, tags [string],
 //   kind ('' = guessed from the address), status ('unread' | 'read'),
 //   addedAt, updatedAt, readAt (ms or null),
+//   rating (optional): 1–5 stars,
 //   file (optional, a PDF sent from this app): { name, size, sha256 }; its
 //     url is then the address of the file in the data repository,
 //   meta (optional, filled in by the GitHub Action in the data repository):
@@ -144,6 +145,21 @@ export function parseTags(input) {
   }
   return tags.slice(0, MAX_TAGS);
 }
+
+// ---------- ratings ----------
+
+// 1–5 stars, or 0 for none.
+export const parseRating = (x) => (Number.isInteger(Number(x)) && Number(x) >= 1 && Number(x) <= 5 ? Number(x) : 0);
+
+// Ratings brought from Goodreads sit at the start of the note: "★★★★☆ (4/5)".
+const NOTE_RATING = /^[★☆]{1,5} \(([1-5])\/5\)[ \t]*(?:\r?\n[ \t]*)*/;
+
+export const ratingOf = (item) => item.rating || Number(NOTE_RATING.exec(item.note ?? '')?.[1] ?? 0);
+
+// The note without a rating at its start.
+export const noteOf = (item) => String(item.note ?? '').replace(NOTE_RATING, '');
+
+export const stars = (n) => '★'.repeat(n) + '☆'.repeat(5 - n);
 
 // ---------- titles and descriptions for display ----------
 
@@ -284,6 +300,12 @@ export function updateItem(doc, id, patch, now) {
   const next = { ...item };
   if ('title' in patch) next.title = String(patch.title ?? '').trim().slice(0, 300);
   if ('note' in patch) next.note = String(patch.note ?? '').slice(0, MAX_TEXT);
+  if ('rating' in patch) {
+    const r = parseRating(patch.rating);
+    if (r) next.rating = r;
+    else delete next.rating;
+    next.note = noteOf(next); // the rating now has its own field
+  }
   if ('tags' in patch) next.tags = parseTags(patch.tags);
   if ('kind' in patch) next.kind = KINDS.includes(patch.kind) ? patch.kind : '';
   // A sent file keeps its address: it is where the file is.
@@ -400,7 +422,7 @@ export function filterItems(items, { query = '', status = 'all', kind = '', kind
 // polka.html). Shelf:
 //   id, name, slug (its name in the public address), description,
 //   kind ('' = any), status ('read' | 'unread' | 'all'),
-//   tags [string] (a link needs all of them), notes (publish the notes),
+//   tags [string] (a link needs all of them), notes (publish the ratings and notes),
 //   public, createdAt, updatedAt
 
 export const SHELF_STATUSES = ['read', 'unread', 'all'];
@@ -492,7 +514,7 @@ export function shelfItems(items, shelf) {
 }
 
 // What a public shelf shows: no tags, ids, page texts or private files; the
-// notes only when the shelf says so. The same document gives the same
+// ratings and notes only when the shelf says so. The same document gives the same
 // result on every device, so they do not publish over each other.
 export function publicShelf(items, shelf) {
   const list = shelfItems(items, shelf);
@@ -507,7 +529,8 @@ export function publicShelf(items, shelf) {
     if (m.site) x.site = m.site;
     if (m.description) x.description = m.description.slice(0, 300);
     if (m.cover) x.cover = m.cover;
-    if (shelf.notes && i.note) x.note = i.note;
+    if (shelf.notes && ratingOf(i)) x.rating = ratingOf(i);
+    if (shelf.notes && noteOf(i)) x.note = noteOf(i);
     return x;
   });
   const doc = { doczytaniaShelf: SHELF_FORMAT, name: shelf.name, kind: shelf.kind, status: shelf.status, changedAt, items: out };
@@ -600,6 +623,8 @@ function parseItem(x) {
     updatedAt: num(x.updatedAt) ?? addedAt,
     readAt: x.status === 'read' ? num(x.readAt) : null,
   };
+  const rating = parseRating(x.rating);
+  if (rating) item.rating = rating;
   const file = parseFile(x.file);
   if (file) item.file = file;
   const meta = parseMeta(x.meta);

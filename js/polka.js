@@ -36,6 +36,7 @@ function itemView(i, shelfKind) {
     i.site && i.kind !== 'book' ? i.site : '',
     i.readAt ? `przeczytano ${day(i.readAt)}` : i.status === 'unread' ? `dodano ${day(i.addedAt)}` : '',
   ].filter(Boolean);
+  const rating = Number.isInteger(i.rating) && i.rating >= 1 && i.rating <= 5 ? i.rating : 0;
   const url = safeUrl(i.url);
   const title = url
     ? `<a class="item-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>`
@@ -47,6 +48,7 @@ function itemView(i, shelfKind) {
     ${title}
     ${info.length ? `<p class="item-info">${info.map(esc).join(' · ')}</p>` : ''}
     ${i.description ? `<p class="item-desc">${esc(i.description)}</p>` : ''}
+    ${rating ? `<p class="stars" role="img" aria-label="Ocena: ${rating} z 5">${'★'.repeat(rating)}${'☆'.repeat(5 - rating)}</p>` : ''}
     ${i.note ? `<p class="item-note">${esc(i.note)}</p>` : ''}
   </div></li>`;
 }
