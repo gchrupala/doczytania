@@ -314,6 +314,8 @@ export function updateItem(doc, id, patch, now) {
     next.status = patch.status;
     next.readAt = patch.status === 'read' ? (item.status === 'read' ? item.readAt : now) : null;
   }
+  // A read date picked by hand (ms, or null for none).
+  if ('readAt' in patch && next.status === 'read') next.readAt = Number.isFinite(patch.readAt) ? patch.readAt : null;
   if (stableJson(next) === stableJson(item)) return item;
   if (next.url !== item.url) delete next.meta; // the Action fetches the new page
   next.updatedAt = Math.max(now, item.updatedAt + 1);

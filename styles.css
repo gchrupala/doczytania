@@ -520,6 +520,7 @@ dialog::backdrop {
 
 .edit input[type='text'],
 .edit input[type='url'],
+.edit input[type='date'],
 .edit select,
 .edit textarea {
   width: 100%;

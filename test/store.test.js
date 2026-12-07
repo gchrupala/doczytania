@@ -342,6 +342,22 @@ test('ratings: their own field, read from a Goodreads note, moved out of it when
   assert.equal(S.parseDoc(JSON.parse(JSON.stringify(back))).items[0].rating, 3);
 });
 
+test('a read date set by hand: kept for read links, ignored for unread ones, null for none', () => {
+  const doc = S.emptyDoc();
+  const { item } = S.addItem(doc, { url: 'https://example.com/r' }, 1, rnd);
+  S.updateItem(doc, item.id, { readAt: 500 }, 2);
+  assert.equal(item.readAt, null);
+  S.updateItem(doc, item.id, { status: 'read', readAt: 50 }, 3);
+  assert.equal(item.readAt, 50);
+  S.updateItem(doc, item.id, { status: 'read' }, 4);
+  assert.equal(item.readAt, 50);
+  S.updateItem(doc, item.id, { status: 'read', readAt: null }, 5);
+  assert.equal(item.readAt, null);
+  S.updateItem(doc, item.id, { status: 'unread' }, 6);
+  S.updateItem(doc, item.id, { status: 'read' }, 7);
+  assert.equal(item.readAt, 7);
+});
+
 test('the public shelf shows ratings apart from notes, both only with notes on', () => {
   const doc = S.emptyDoc();
   const a = S.addItem(doc, { url: 'https://example.com/a', title: 'A', note: '★★★☆☆ (3/5)\n\nMeh.', kind: 'book' }, 1, rnd).item;

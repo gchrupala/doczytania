@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '15';
+const VERSION = '16';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -565,6 +565,8 @@ function renderSheet() {
     <textarea id="f-note" name="note" rows="3">${esc(S.noteOf(item))}</textarea>
     ${urlField}
     <label class="check-row"><input type="checkbox" name="read"${item.status === 'read' ? ' checked' : ''}> Przeczytane</label>
+    <label for="f-read-day">Kiedy przeczytane <span class="hint">(można zostawić puste)</span></label>
+    <input id="f-read-day" name="readDay" type="date" value="${dayInput(item.readAt)}" max="${dayInput(Date.now())}">
     <div class="sheet-actions">
       <button type="button" class="btn${ui.confirmDelete ? ' danger' : ''}" data-action="delete">${ui.confirmDelete ? 'Na pewno usunąć?' : 'Usuń'}</button>
       <button type="submit" class="btn primary">Gotowe</button>
@@ -575,6 +577,18 @@ function renderSheet() {
     if (ui.editIntro) sheet.querySelector('#f-tags')?.focus();
     else sheet.querySelector('.sheet-head button')?.focus();
   }
+}
+
+// A date input's value for a time (local day), and back (noon that day).
+const pad2 = (n) => String(n).padStart(2, '0');
+function dayInput(t) {
+  if (!t) return '';
+  const d = new Date(t);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function dayTime(value) {
+  const [y, m, d] = String(value).split('-').map(Number);
+  return y && m && d ? new Date(y, m - 1, d, 12).getTime() : null;
 }
 
 // Five stars; tapping the chosen one again takes the rating away.
@@ -625,6 +639,11 @@ function saveSheet() {
     status: f.get('read') ? 'read' : 'unread',
   };
   if (f.has('url')) patch.url = f.get('url');
+  // The read date only when it was changed: an untouched one keeps its time,
+  // and an empty one on a link just marked read means now.
+  const item = doc.items.find((i) => i.id === ui.editId);
+  const day = String(f.get('readDay') ?? '');
+  if (patch.status === 'read' && item && day !== dayInput(item.readAt)) patch.readAt = day ? dayTime(day) : null;
   S.updateItem(doc, ui.editId, patch, Date.now());
   persist();
 }
@@ -1673,6 +1692,14 @@ app.addEventListener('paste', (e) => {
   if (!shared || text.trim().split(/\s+/).length > 12) return;
   e.preventDefault();
   addLink(shared);
+});
+
+// Picking a read date ticks "read".
+sheet.addEventListener('input', (e) => {
+  if (e.target.id === 'f-read-day' && e.target.value) {
+    const box = sheet.querySelector('input[name="read"]');
+    if (box) box.checked = true;
+  }
 });
 
 sheet.addEventListener('submit', (e) => {
