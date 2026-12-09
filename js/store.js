@@ -556,6 +556,120 @@ export function shelfFiles(doc) {
   return files;
 }
 
+// ---------- books from Open Library ----------
+//
+// A book is found by title or author in the Open Library search (no key,
+// open to pages on any site). Each result is a work; its first edition in
+// the answer is the one that best matches the query, so a Polish title
+// gives the Polish edition: its title, cover and ISBN. The address is the
+// work's page, the same for every edition. The answer is untrusted: only
+// short strings, a work key, ISBNs and a numeric cover id are kept.
+// Book: { url, title, workTitle (when it differs), author, year, cover, isbn }
+
+const OPEN_LIBRARY = 'https://openlibrary.org';
+const BOOK_FIELDS = [
+  'key',
+  'title',
+  'author_name',
+  'first_publish_year',
+  'cover_i',
+  'editions',
+  'editions.key',
+  'editions.title',
+  'editions.isbn',
+  'editions.cover_i',
+].join(',');
+export const BOOK_RESULTS = 10;
+
+// The words of a search for a book: not a "#tag" filter and at least two letters.
+export function bookQuery(input) {
+  const q = String(input ?? '').replace(/\s+/g, ' ').trim();
+  return q.length >= 2 && !/(^|\s)#/.test(q) ? q.slice(0, 200) : '';
+}
+
+export function bookSearchUrl(input, limit = BOOK_RESULTS) {
+  const q = bookQuery(input);
+  if (!q) return null;
+  return `${OPEN_LIBRARY}/search.json?${new URLSearchParams({ q, limit: String(limit), fields: BOOK_FIELDS })}`;
+}
+
+const shortText = (x, max) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+const coverUrl = (id) => (Number.isInteger(id) && id > 0 ? `https://covers.openlibrary.org/b/id/${id}-M.jpg` : '');
+
+// The books in an answer of the search, in its order, each work once.
+export function parseBooks(json) {
+  const docs = isObj(json) && Array.isArray(json.docs) ? json.docs : [];
+  const out = [];
+  const seen = new Set();
+  for (const d of docs) {
+    const work = isObj(d) && typeof d.key === 'string' ? /^\/works\/OL\d+W$/.exec(d.key)?.[0] : null;
+    if (!work || seen.has(work)) continue;
+    const eds = isObj(d.editions) && Array.isArray(d.editions.docs) ? d.editions.docs : [];
+    const ed = isObj(eds[0]) ? eds[0] : {};
+    const workTitle = shortText(d.title, 300);
+    const title = shortText(ed.title, 300) || workTitle;
+    if (!title) continue;
+    seen.add(work);
+    const authors = Array.isArray(d.author_name) ? d.author_name.map((a) => shortText(a, 100)).filter(Boolean) : [];
+    const book = { url: `${OPEN_LIBRARY}${work}`, title, author: authors.slice(0, 3).join(', ') };
+    if (workTitle && workTitle !== title) book.workTitle = workTitle;
+    const year = d.first_publish_year;
+    if (Number.isInteger(year) && year > 0 && year < 3000) book.year = year;
+    const cover = coverUrl(ed.cover_i) || coverUrl(d.cover_i);
+    if (cover) book.cover = cover;
+    const isbns = Array.isArray(ed.isbn) ? ed.isbn.filter((i) => typeof i === 'string' && /^(\d{9}[\dX]|\d{13})$/.test(i)) : [];
+    const isbn = isbns.find((i) => i.length === 13) ?? isbns[0];
+    if (isbn) book.isbn = isbn;
+    out.push(book);
+  }
+  return out;
+}
+
+// A title without its subtitle or edition note, for comparing.
+const mainTitle = (t) =>
+  fold(t)
+    .split(/\s*[:([]/)[0]
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+// The book as already on the list: the same page, or a book with the same
+// title (without a subtitle) by, when both name one, an author of the same
+// surname. Or null.
+export function bookOnList(items, book) {
+  const key = urlKey(book.url);
+  const same = items.find((i) => urlKey(i.url) === key);
+  if (same) return same;
+  const titles = new Set([book.title, book.workTitle].filter(Boolean).map(mainTitle).filter(Boolean));
+  const surname = fold(String(book.author ?? '').split(',')[0]).trim().split(/\s+/).pop();
+  return (
+    items.find((i) => {
+      if (kindOf(i) !== 'book' || !titles.has(mainTitle(titleOf(i)))) return false;
+      const author = fold(i.meta?.author ?? '');
+      return !surname || !author || author.includes(surname);
+    }) ?? null
+  );
+}
+
+// Adds a book found in Open Library. Its author, year, cover and ISBN are
+// its page data at once (fetched now), so the Action has nothing to fetch.
+// Returns { item, existed } as addItem.
+export function addBook(doc, book, now, random) {
+  const res = addItem(doc, { url: book?.url, title: book?.title, kind: 'book' }, now, random);
+  if (!res || res.item.meta) return res;
+  const meta = parseMeta({
+    fetchedAt: now,
+    title: book.title,
+    site: 'Open Library',
+    kind: 'book',
+    author: book.author,
+    date: book.year ? String(book.year) : '',
+    cover: book.cover,
+    isbn: book.isbn,
+  });
+  res.item.meta = meta;
+  return res;
+}
+
 // ---------- reading, checking and saving the document ----------
 
 const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);

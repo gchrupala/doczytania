@@ -464,3 +464,117 @@ test('several kinds can be chosen at once', () => {
   assert.deepEqual(kinds([]).length, 4);
   assert.deepEqual(S.filterItems(doc.items, { kind: 'book' }).map(S.kindOf), ['book']);
 });
+
+// ---------- books from Open Library ----------
+
+const OL_ANSWER = {
+  numFound: 4,
+  docs: [
+    {
+      key: '/works/OL676009W',
+      title: 'Мастер и Маргарита',
+      author_name: ['Михаил Булгаков'],
+      first_publish_year: 1966,
+      cover_i: 12947486,
+      editions: { docs: [{ key: '/books/OL39222496M', title: 'Mistrz i  Małgorzata', cover_i: 12857086, isbn: ['8375108553', '9788375108552'] }] },
+    },
+    { key: '/works/OL109524W', title: 'Solaris', author_name: ['Stanisław Lem'], first_publish_year: 1961, cover_i: 12313764 },
+    { key: '/works/OL109524W', title: 'Solaris again' },
+    { key: '/books/OL1M', title: 'An edition, not a work' },
+    { key: '/works/OL2W', title: 42 },
+    { key: '/works/OL3W', title: '<b>Bez okładki</b>', cover_i: '7', first_publish_year: -5, editions: { docs: [{ isbn: ['bad', '030640615X'] }] } },
+    null,
+  ],
+};
+
+test('a search for a book needs two letters and is not a tag filter', () => {
+  assert.equal(S.bookSearchUrl('a'), null);
+  assert.equal(S.bookSearchUrl('  '), null);
+  assert.equal(S.bookSearchUrl('#książki'), null);
+  assert.equal(S.bookSearchUrl('lem #sf'), null);
+  const u = new URL(S.bookSearchUrl('  Mistrz   i Małgorzata '));
+  assert.equal(u.origin + u.pathname, 'https://openlibrary.org/search.json');
+  assert.equal(u.searchParams.get('q'), 'Mistrz i Małgorzata');
+  assert.equal(u.searchParams.get('limit'), String(S.BOOK_RESULTS));
+  assert.match(u.searchParams.get('fields'), /editions\.isbn/);
+});
+
+test('books from an Open Library answer: the matching edition, each work once, junk dropped', () => {
+  const books = S.parseBooks(OL_ANSWER);
+  assert.deepEqual(books, [
+    {
+      url: 'https://openlibrary.org/works/OL676009W',
+      title: 'Mistrz i Małgorzata',
+      workTitle: 'Мастер и Маргарита',
+      author: 'Михаил Булгаков',
+      year: 1966,
+      cover: 'https://covers.openlibrary.org/b/id/12857086-M.jpg',
+      isbn: '9788375108552',
+    },
+    {
+      url: 'https://openlibrary.org/works/OL109524W',
+      title: 'Solaris',
+      author: 'Stanisław Lem',
+      year: 1961,
+      cover: 'https://covers.openlibrary.org/b/id/12313764-M.jpg',
+    },
+    { url: 'https://openlibrary.org/works/OL3W', title: '<b>Bez okładki</b>', author: '', isbn: '030640615X' },
+  ]);
+  assert.deepEqual(S.parseBooks(null), []);
+  assert.deepEqual(S.parseBooks({ docs: 'nope' }), []);
+});
+
+test('a found book is added with its page data, once', () => {
+  const doc = S.emptyDoc();
+  const [master] = S.parseBooks(OL_ANSWER);
+  const res = S.addBook(doc, master, T0, rnd);
+  assert.equal(res.existed, false);
+  const item = res.item;
+  assert.equal(item.url, 'https://openlibrary.org/works/OL676009W');
+  assert.equal(item.title, 'Mistrz i Małgorzata');
+  assert.equal(S.kindOf(item), 'book');
+  assert.equal(S.authorOf(item), 'Михаил Булгаков');
+  assert.deepEqual(item.meta, {
+    fetchedAt: T0,
+    title: 'Mistrz i Małgorzata',
+    site: 'Open Library',
+    kind: 'book',
+    author: 'Михаил Булгаков',
+    date: '1966',
+    cover: 'https://covers.openlibrary.org/b/id/12857086-M.jpg',
+    isbn: '9788375108552',
+  });
+  // Nothing left for the Action to fetch.
+  assert.equal(S.waitingForMeta(doc), false);
+  // The page data survive saving and a sync with a copy without them.
+  const copy = S.parseDoc(JSON.parse(JSON.stringify(doc)));
+  assert.deepEqual(copy.items[0].meta, item.meta);
+  const merged = S.mergeDocs(doc, { ...copy, items: [{ ...copy.items[0], meta: undefined }] });
+  assert.deepEqual(merged.items[0].meta, item.meta);
+
+  S.toggleRead(doc, item.id, min(1));
+  const again = S.addBook(doc, master, min(2), rnd);
+  assert.equal(again.existed, true);
+  assert.equal(doc.items.length, 1);
+  assert.equal(doc.items[0].status, 'unread');
+  assert.equal(S.addBook(doc, { title: 'Bez adresu' }, min(3), rnd), null);
+});
+
+test('a found book already on the list: by its page, or by title and author', () => {
+  const doc = S.emptyDoc();
+  const [master, solaris] = S.parseBooks(OL_ANSWER);
+  assert.equal(S.bookOnList(doc.items, solaris), null);
+  const fromGoodreads = S.addItem(doc, { url: 'https://www.goodreads.com/book/show/95558.Solaris', title: 'Solaris: (Polish edition)' }, T0, rnd).item;
+  fromGoodreads.meta = { fetchedAt: T0, author: 'Stanislaw Lem' };
+  assert.equal(S.bookOnList(doc.items, solaris), fromGoodreads);
+  // The same title by another author is another book.
+  assert.equal(S.bookOnList(doc.items, { ...solaris, author: 'Andrzej Sapkowski' }), null);
+  // Only books count.
+  S.addItem(doc, { url: 'https://example.com/mistrz', title: 'Mistrz i Małgorzata' }, T0, rnd);
+  assert.equal(S.bookOnList(doc.items, master), null);
+  // The work title counts as well.
+  const russian = S.addItem(doc, { url: 'https://lubimyczytac.pl/ksiazka/1/mm', title: 'Мастер и Маргарита' }, T0, rnd).item;
+  assert.equal(S.bookOnList(doc.items, master), russian);
+  const added = S.addBook(doc, master, min(1), rnd).item;
+  assert.equal(S.bookOnList(doc.items, master), added);
+});

@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '18';
+const VERSION = '19';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -73,6 +73,7 @@ delete prefs.kind;
 const ui = {
   view: 'list', // 'list' | 'settings' | 'reader'
   query: '',
+  books: null, // the search in Open Library: { query, state: 'loading' | 'done' | 'error' | 'offline', results }
   editId: null,
   editIntro: '', // text above the edit form, e.g. after sharing
   toast: null, // { text, action, run }
@@ -411,7 +412,97 @@ function results() {
   const addHint = pasted
     ? `<p class="add-hint">${known ? 'Ten link już jest na liście. „Dodaj” przywróci go do przeczytania.' : 'To jest link. Naciśnij „Dodaj”, żeby go zapisać.'}</p>`
     : '';
-  return `${addHint}<div class="tabs" role="tablist">${tabs}</div>${filters}${body}`;
+  return `${addHint}${booksBlock()}<div class="tabs" role="tablist">${tabs}</div>${filters}${body}`;
+}
+
+// ---------- books from Open Library ----------
+//
+// What is typed in the search field goes to Open Library only when asked
+// (a button), not with every key: searching the list stays on the device.
+
+let bookSearch = null; // the AbortController of the search under way
+const BOOK_TIMEOUT = 20000;
+
+const typedBookQuery = () => (pastedUrl() ? '' : S.bookQuery(ui.query));
+
+function booksBlock() {
+  const query = typedBookQuery();
+  if (!query) return '';
+  const b = ui.books?.query === query ? ui.books : null;
+  if (!b) {
+    return `<button type="button" class="book-search" data-action="book-search">${ICON.book}<span>Szukaj książki „${esc(query)}” w Open Library</span></button>`;
+  }
+  if (b.state === 'loading') return '<p class="book-state" role="status">Szukam w Open Library…</p>';
+  if (b.state !== 'done') {
+    const why = b.state === 'offline' ? 'Brak połączenia z internetem.' : 'Open Library nie odpowiada.';
+    return `<p class="book-state" role="status">${why} <button type="button" class="link" data-action="book-search">Spróbuj jeszcze raz</button></p>`;
+  }
+  const head = `<div class="books-head"><h2>Książki z Open Library</h2><button type="button" class="icon-btn small" data-action="book-close" aria-label="Zamknij wyniki" title="Zamknij">${ICON.close}</button></div>`;
+  if (!b.results.length) return `<section class="books" role="status">${head}<p class="book-state">Nic nie znaleziono.</p></section>`;
+  return `<section class="books" aria-label="Książki z Open Library">${head}<ul class="items">${b.results.map(bookView).join('')}</ul></section>`;
+}
+
+function bookView(book, index) {
+  const onList = S.bookOnList(doc.items, book);
+  const same = onList && S.urlKey(onList.url) === S.urlKey(book.url);
+  const info = [esc(book.author), book.year ?? ''].filter(Boolean).join(' · ');
+  const state = onList
+    ? `<p class="item-state">${same ? 'Jest na liście' : `Na liście jest już „${esc(S.titleOf(onList))}”`}${onList.status === 'read' ? ' (przeczytana)' : ''}.</p>`
+    : '';
+  const cover = book.cover && !brokenCovers.has(book.cover)
+    ? `<img class="item-cover" src="${esc(book.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    : '';
+  const add = same && onList.status === 'unread'
+    ? ''
+    : `<button type="button" class="btn small" data-action="book-add" aria-label="Dodaj „${esc(book.title)}”">Dodaj</button>`;
+  return `<li class="item book${cover ? ' with-cover' : ''}" data-book="${index}">
+    ${cover}
+    <div class="item-body">
+      <a class="item-title" href="${esc(book.url)}" target="_blank" rel="noopener noreferrer">${esc(book.title)}</a>
+      ${info ? `<p class="item-info">${info}</p>` : ''}
+      ${state}
+    </div>
+    ${add}
+  </li>`;
+}
+
+async function searchBooks() {
+  const query = typedBookQuery();
+  const url = S.bookSearchUrl(query);
+  if (!url) return;
+  bookSearch?.abort();
+  const ctl = new AbortController();
+  bookSearch = ctl;
+  const timer = setTimeout(() => ctl.abort(), BOOK_TIMEOUT);
+  ui.books = { query, state: 'loading', results: [] };
+  renderResults();
+  let next;
+  try {
+    const res = await fetch(url, { signal: ctl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    next = { query, state: 'done', results: S.parseBooks(await res.json()) };
+  } catch {
+    next = { query, state: navigator.onLine === false ? 'offline' : 'error', results: [] };
+  } finally {
+    clearTimeout(timer);
+  }
+  if (bookSearch !== ctl) return; // a newer search took its place
+  bookSearch = null;
+  ui.books = next;
+  if (ui.view === 'list') renderResults();
+}
+
+// Several books can be added from one search: the field and the results stay.
+function addBook(book) {
+  const res = S.addBook(doc, book, Date.now());
+  if (!res) return;
+  persist();
+  if (prefs.status === 'read') prefs.status = 'unread';
+  prefs.kinds = [];
+  prefs.tag = '';
+  savePrefs();
+  renderResults();
+  toast(res.existed ? 'Ta książka już była. Jest znowu do przeczytania.' : `Zapisano „${book.title}”.`, 'Edytuj', () => openEdit(res.item.id));
 }
 
 // While typing in the search field only the results change, so the field
@@ -674,6 +765,7 @@ function settingsView() {
       <h2>Dodawanie linków</h2>
       <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
       <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
+      <p><strong>Książki:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki”. Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku.</p>
       <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
     </section>
     ${tags.length ? tagsSection(tags) : ''}
@@ -1463,6 +1555,20 @@ function onClick(e) {
       savePrefs();
       render();
       break;
+    case 'book-search':
+      searchBooks();
+      break;
+    case 'book-close':
+      bookSearch?.abort();
+      bookSearch = null;
+      ui.books = null;
+      renderResults();
+      break;
+    case 'book-add': {
+      const book = ui.books?.results?.[Number(el.closest('[data-book]')?.dataset.book)];
+      if (book) addBook(book);
+      break;
+    }
     case 'clear-query':
       ui.query = '';
       render();

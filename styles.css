@@ -252,6 +252,82 @@ textarea {
   font-size: 0.92rem;
 }
 
+/* ---------- books from Open Library ---------- */
+
+.book-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 10px 0 0;
+  padding: 8px 4px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 0.95rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.book-search svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.book-search span {
+  overflow-wrap: anywhere;
+}
+
+.book-state {
+  margin: 10px 4px 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.books {
+  margin: 10px 0 0;
+  padding: 0 12px 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.books-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 6px;
+}
+
+.books-head h2 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.books .book-state {
+  margin: 4px 0 10px;
+}
+
+.books .items {
+  margin: 0;
+}
+
+.books .item:last-child {
+  border-bottom: 0;
+}
+
+.item.book {
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+
+.item.book.with-cover {
+  grid-template-columns: 44px 1fr auto;
+}
+
 /* ---------- tabs and chips ---------- */
 
 .tabs {
