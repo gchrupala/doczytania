@@ -154,19 +154,19 @@ test('PDF files: paths, upload as base64, a file already there counts as sent, t
 
 import { gitBlobSha, pagesRepo, publishShelves, shelfFolder, shelfPageUrl, shelfRawUrl } from '../js/sync.js';
 
-test('shelf addresses: folder in ASCII, the site repository left out of the page address', async () => {
+test('shelf addresses: folder in ASCII, a static page for the site repository, polka.html for others', async () => {
   assert.equal(shelfFolder('grzegorz-chrupała'), 'grzegorz-chrupala');
   assert.equal(pagesRepo('https://gchrupala.github.io/doczytania/polka.html?p=a/b'), 'gchrupala/doczytania');
   assert.equal(pagesRepo('http://localhost:8080/'), null);
   assert.equal(
     shelfPageUrl('https://gchrupala.github.io/doczytania/', 'gchrupala/doczytania', 'ja', 'ksiazki'),
-    'https://gchrupala.github.io/doczytania/polka.html?p=ja/ksiazki',
+    'https://gchrupala.github.io/doczytania/polka/ja/ksiazki/',
   );
   assert.equal(shelfPageUrl('http://localhost:8080/', 'o/r', 'ja', 'ksiazki'), 'http://localhost:8080/polka.html?p=ja/ksiazki&r=o/r');
   // A custom domain: the default repository needs no mention.
   assert.equal(
     shelfPageUrl('https://grzegorz.chrupala.me/doczytania/', 'gchrupala/doczytania', 'ja', 'ksiazki'),
-    'https://grzegorz.chrupala.me/doczytania/polka.html?p=ja/ksiazki',
+    'https://grzegorz.chrupala.me/doczytania/polka/ja/ksiazki/',
   );
   assert.equal(shelfRawUrl('o/r', 'ja/ksiazki'), 'https://raw.githubusercontent.com/o/r/shelves/ja/ksiazki.json');
   assert.equal(await gitBlobSha('hello\n'), 'ce013625030ba8dba906f756967f9e9ca394464a');

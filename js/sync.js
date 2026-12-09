@@ -237,11 +237,12 @@ export const shelfRawUrl = (repo, path, branch = SHELF_BRANCH) =>
 // one of the GitHub Pages site, else (a custom domain) the default.
 export const pageShelfRepo = (href) => pagesRepo(href) ?? DEFAULT_SHELF_REPO;
 
-// The public page of a shelf, next to the app (appBase ends with '/'). The
-// repository is in the address only when the page would not assume it.
+// The public page of a shelf, next to the app (appBase ends with '/'): the
+// static page the site builds for the shelves of its own repository
+// (tools/build-site.mjs), else polka.html with the repository in the address.
 export function shelfPageUrl(appBase, repo, folder, slug) {
-  const params = new URLSearchParams({ p: `${folder}/${slug}` });
-  if (repo !== pageShelfRepo(appBase)) params.set('r', repo);
+  if (repo === pageShelfRepo(appBase)) return `${appBase}polka/${folder}/${slug}/`;
+  const params = new URLSearchParams({ p: `${folder}/${slug}`, r: repo });
   return `${appBase}polka.html?${params.toString().replace(/%2F/g, '/')}`;
 }
 
