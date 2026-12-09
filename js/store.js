@@ -565,6 +565,11 @@ export function shelfFiles(doc) {
 // work's page, the same for every edition. The answer is untrusted: only
 // short strings, a work key, ISBNs and a numeric cover id are kept.
 // Book: { url, title, workTitle (when it differs), author, year, cover, isbn }
+//
+// A language (an ISO 639-1 code) makes the search show each work in its
+// edition in that language; the works found stay the same. A work without
+// such an edition comes in some other one, so it then takes the edition
+// that matches the words typed (booksInLanguage).
 
 const OPEN_LIBRARY = 'https://openlibrary.org';
 const BOOK_FIELDS = [
@@ -578,8 +583,37 @@ const BOOK_FIELDS = [
   'editions.title',
   'editions.isbn',
   'editions.cover_i',
+  'editions.language',
 ].join(',');
 export const BOOK_RESULTS = 10;
+
+// The languages offered for book editions: ISO 639-1, as the search takes
+// them, and the MARC code of the language of an edition in its answer.
+const MARC = {
+  ar: 'ara', be: 'bel', bg: 'bul', ca: 'cat', cs: 'cze', cy: 'wel', da: 'dan', de: 'ger', el: 'gre', en: 'eng',
+  eo: 'epo', es: 'spa', et: 'est', eu: 'baq', fa: 'per', fi: 'fin', fr: 'fre', ga: 'gle', gl: 'glg', he: 'heb',
+  hi: 'hin', hr: 'hrv', hu: 'hun', hy: 'arm', id: 'ind', is: 'ice', it: 'ita', ja: 'jpn', ka: 'geo', ko: 'kor',
+  la: 'lat', lt: 'lit', lv: 'lav', mk: 'mac', nl: 'dut', no: 'nor', pl: 'pol', pt: 'por', ro: 'rum', ru: 'rus',
+  sk: 'slo', sl: 'slv', sq: 'alb', sr: 'srp', sv: 'swe', tr: 'tur', uk: 'ukr', vi: 'vie', yi: 'yid', zh: 'chi',
+};
+export const BOOK_LANGUAGES = Object.keys(MARC);
+const MAX_LANGUAGES = 20;
+
+// The languages one reads: known codes, each once, in the order given.
+// Language tags ("en-GB") count as their language.
+export function parseLanguages(list) {
+  const out = [];
+  for (const x of Array.isArray(list) ? list : []) {
+    const code = String(x ?? '').toLowerCase().split(/[-_]/)[0];
+    if (code === 'nb' || code === 'nn') {
+      if (!out.includes('no')) out.push('no');
+    } else if (BOOK_LANGUAGES.includes(code) && !out.includes(code)) out.push(code);
+  }
+  return out.slice(0, MAX_LANGUAGES);
+}
+
+// Before any are chosen: Polish and the languages of the browser.
+export const defaultLanguages = (browser) => parseLanguages(['pl', ...(Array.isArray(browser) ? browser : [])]);
 
 // The words of a search for a book: not a "#tag" filter and at least two letters.
 export function bookQuery(input) {
@@ -587,17 +621,22 @@ export function bookQuery(input) {
   return q.length >= 2 && !/(^|\s)#/.test(q) ? q.slice(0, 200) : '';
 }
 
-export function bookSearchUrl(input, limit = BOOK_RESULTS) {
+// The search address; lang ('' for none) picks the language of the editions.
+export function bookSearchUrl(input, { lang = '', limit = BOOK_RESULTS } = {}) {
   const q = bookQuery(input);
   if (!q) return null;
-  return `${OPEN_LIBRARY}/search.json?${new URLSearchParams({ q, limit: String(limit), fields: BOOK_FIELDS })}`;
+  const params = new URLSearchParams({ q, limit: String(limit), fields: BOOK_FIELDS });
+  if (BOOK_LANGUAGES.includes(lang)) params.set('lang', lang);
+  return `${OPEN_LIBRARY}/search.json?${params}`;
 }
 
 const shortText = (x, max) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 const coverUrl = (id) => (Number.isInteger(id) && id > 0 ? `https://covers.openlibrary.org/b/id/${id}-M.jpg` : '');
 
 // The books in an answer of the search, in its order, each work once.
-export function parseBooks(json) {
+// With lang (that of the search), a book whose edition is not in that
+// language is marked otherLanguage.
+export function parseBooks(json, lang = '') {
   const docs = isObj(json) && Array.isArray(json.docs) ? json.docs : [];
   const out = [];
   const seen = new Set();
@@ -620,9 +659,17 @@ export function parseBooks(json) {
     const isbns = Array.isArray(ed.isbn) ? ed.isbn.filter((i) => typeof i === 'string' && /^(\d{9}[\dX]|\d{13})$/.test(i)) : [];
     const isbn = isbns.find((i) => i.length === 13) ?? isbns[0];
     if (isbn) book.isbn = isbn;
+    if (MARC[lang] && !(Array.isArray(ed.language) && ed.language.includes(MARC[lang]))) book.otherLanguage = true;
     out.push(book);
   }
   return out;
+}
+
+// The books of a search in a language, where a work without an edition in
+// it takes the one of the same search without a language (typed).
+export function booksInLanguage(inLanguage, typed) {
+  const byUrl = new Map(typed.map((b) => [b.url, b]));
+  return inLanguage.map(({ otherLanguage, ...book }) => (otherLanguage && byUrl.get(book.url)) || book);
 }
 
 // A title without its subtitle or edition note, for comparing.

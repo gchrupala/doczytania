@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '20';
+const VERSION = '21';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -69,11 +69,15 @@ const prefs = { status: 'unread', kinds: [], tag: '', readerSize: 2, ...readJson
 if (!Array.isArray(prefs.kinds)) prefs.kinds = [];
 if (prefs.kind) prefs.kinds = [prefs.kind];
 delete prefs.kind;
+// The languages of book editions: those one reads, and the one chosen
+// for the search ('' for the edition that matches the words typed).
+prefs.bookLangs = Array.isArray(prefs.bookLangs) ? S.parseLanguages(prefs.bookLangs) : S.defaultLanguages(navigator.languages);
+if (!prefs.bookLangs.includes(prefs.bookLang)) prefs.bookLang = '';
 
 const ui = {
   view: 'list', // 'list' | 'settings' | 'reader'
   query: '',
-  books: null, // the search in Open Library: { query, state: 'loading' | 'done' | 'error' | 'offline', results }
+  books: null, // the search in Open Library: { query, lang, state: 'loading' | 'done' | 'error' | 'offline', results }
   editId: null,
   editIntro: '', // text above the edit form, e.g. after sharing
   toast: null, // { text, action, run }
@@ -425,6 +429,16 @@ const BOOK_TIMEOUT = 20000;
 
 const typedBookQuery = () => (pastedUrl() ? '' : S.bookQuery(ui.query));
 
+const languageNames = (() => {
+  try {
+    return new Intl.DisplayNames('pl', { type: 'language' });
+  } catch {
+    return null;
+  }
+})();
+const langName = (code) => languageNames?.of(code) ?? code;
+const collator = new Intl.Collator('pl');
+
 function booksBlock() {
   const query = typedBookQuery();
   if (!query) return '';
@@ -432,14 +446,23 @@ function booksBlock() {
   if (!b) {
     return `<button type="button" class="book-search" data-action="book-search">${ICON.book}<span>Szukaj książki „${esc(query)}” w Open Library</span></button>`;
   }
-  if (b.state === 'loading') return '<p class="book-state" role="status">Szukam w Open Library…</p>';
-  if (b.state !== 'done') {
-    const why = b.state === 'offline' ? 'Brak połączenia z internetem.' : 'Open Library nie odpowiada.';
-    return `<p class="book-state" role="status">${why} <button type="button" class="link" data-action="book-search">Spróbuj jeszcze raz</button></p>`;
-  }
   const head = `<div class="books-head"><h2>Książki z Open Library</h2><button type="button" class="icon-btn small" data-action="book-close" aria-label="Zamknij wyniki" title="Zamknij">${ICON.close}</button></div>`;
-  if (!b.results.length) return `<section class="books" role="status">${head}<p class="book-state">Nic nie znaleziono.</p></section>`;
-  return `<section class="books" aria-label="Książki z Open Library">${head}<ul class="items">${b.results.map(bookView).join('')}</ul></section>`;
+  const langs = prefs.bookLangs.length
+    ? `<div class="chips book-langs" role="group" aria-label="Język wydania"><span class="chips-label">Język wydania:</span>${['', ...prefs.bookLangs]
+        .map((code) => {
+          const on = b.lang === code;
+          return `<button type="button" class="chip${on ? ' on' : ''}" aria-pressed="${on}" data-action="book-lang" data-value="${code}">${code ? esc(langName(code)) : 'jak wpisano'}</button>`;
+        })
+        .join('')}</div>`
+    : '';
+  let body;
+  if (b.state === 'loading') body = '<p class="book-state" role="status">Szukam w Open Library…</p>';
+  else if (b.state !== 'done') {
+    const why = b.state === 'offline' ? 'Brak połączenia z internetem.' : 'Open Library nie odpowiada.';
+    body = `<p class="book-state" role="status">${why} <button type="button" class="link" data-action="book-search">Spróbuj jeszcze raz</button></p>`;
+  } else if (!b.results.length) body = '<p class="book-state" role="status">Nic nie znaleziono.</p>';
+  else body = `<ul class="items">${b.results.map(bookView).join('')}</ul>`;
+  return `<section class="books" aria-label="Książki z Open Library">${head}${langs}${body}</section>`;
 }
 
 function bookView(book, index) {
@@ -468,21 +491,28 @@ function bookView(book, index) {
 
 async function searchBooks() {
   const query = typedBookQuery();
-  const url = S.bookSearchUrl(query);
-  if (!url) return;
+  const lang = prefs.bookLang;
+  if (!S.bookSearchUrl(query)) return;
   bookSearch?.abort();
   const ctl = new AbortController();
   bookSearch = ctl;
   const timer = setTimeout(() => ctl.abort(), BOOK_TIMEOUT);
-  ui.books = { query, state: 'loading', results: [] };
+  ui.books = { query, lang, state: 'loading', results: [] };
   renderResults();
+  // Without lang, Open Library shows the editions in the browser's language;
+  // "*" leaves it the edition that best matches the words typed. A search in
+  // a language needs that one too, for the works without an edition in it.
+  const get = async (l) => {
+    const res = await fetch(S.bookSearchUrl(query, { lang: l }), { signal: ctl.signal, headers: l ? {} : { 'Accept-Language': '*' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return S.parseBooks(await res.json(), l);
+  };
   let next;
   try {
-    const res = await fetch(url, { signal: ctl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    next = { query, state: 'done', results: S.parseBooks(await res.json()) };
+    const results = lang ? S.booksInLanguage(...(await Promise.all([get(lang), get('')]))) : await get('');
+    next = { query, lang, state: 'done', results };
   } catch {
-    next = { query, state: navigator.onLine === false ? 'offline' : 'error', results: [] };
+    next = { query, lang, state: navigator.onLine === false ? 'offline' : 'error', results: [] };
   } finally {
     clearTimeout(timer);
   }
@@ -765,9 +795,10 @@ function settingsView() {
       <h2>Dodawanie linków</h2>
       <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
       <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
-      <p><strong>Książki:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki”. Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku.</p>
+      <p><strong>Książki:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki”. Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Nad wynikami wybierasz język wydania spośród języków ustawionych niżej.</p>
       <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
     </section>
+    ${booksSection()}
     ${tags.length ? tagsSection(tags) : ''}
     <section>
       <h2>Kopia</h2>
@@ -919,6 +950,26 @@ function saveShelf(form) {
   ui.shelfDraft = null;
   persist();
   render();
+}
+
+function booksSection() {
+  const chosen = prefs.bookLangs
+    .map(
+      (code) =>
+        `<button type="button" class="chip" data-action="lang-remove" data-value="${code}" aria-label="Usuń: ${esc(langName(code))}" title="Usuń">${esc(langName(code))} <span aria-hidden="true">×</span></button>`,
+    )
+    .join('');
+  const rest = S.BOOK_LANGUAGES.filter((c) => !prefs.bookLangs.includes(c))
+    .map((c) => [c, langName(c)])
+    .sort((a, b) => collator.compare(a[1], b[1]));
+  return `<section>
+    <h2>Języki książek</h2>
+    <p class="field-note">Języki, w których czytasz. Przy wynikach z Open Library możesz wybrać jeden z nich, żeby zobaczyć wydanie w tym języku (tytuł, okładkę, ISBN), jeśli takie jest. Ustawienie dotyczy tego urządzenia.</p>
+    ${chosen ? `<div class="chips lang-list">${chosen}</div>` : ''}
+    <select id="lang-add" class="lang-add" aria-label="Dodaj język"><option value="">Dodaj język…</option>${rest
+      .map(([c, name]) => `<option value="${c}">${esc(name)}</option>`)
+      .join('')}</select>
+  </section>`;
 }
 
 function tagsSection(tags) {
@@ -1558,6 +1609,17 @@ function onClick(e) {
     case 'book-search':
       searchBooks();
       break;
+    case 'book-lang':
+      prefs.bookLang = prefs.bookLangs.includes(value) ? value : '';
+      savePrefs();
+      searchBooks();
+      break;
+    case 'lang-remove':
+      prefs.bookLangs = prefs.bookLangs.filter((c) => c !== value);
+      if (prefs.bookLang === value) prefs.bookLang = '';
+      savePrefs();
+      render();
+      break;
     case 'book-close':
       bookSearch?.abort();
       bookSearch = null;
@@ -1750,6 +1812,13 @@ const keepShelfDraft = (e) => {
   if (e.target.form?.id === 'shelf-form') ui.shelfDraft = shelfFormValues(e.target.form);
 };
 app.addEventListener('change', keepShelfDraft);
+
+app.addEventListener('change', (e) => {
+  if (e.target.id !== 'lang-add' || !e.target.value) return;
+  prefs.bookLangs = S.parseLanguages([...prefs.bookLangs, e.target.value]);
+  savePrefs();
+  render();
+});
 
 app.addEventListener('input', (e) => {
   keepShelfDraft(e);

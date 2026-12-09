@@ -497,6 +497,18 @@ test('a search for a book needs two letters and is not a tag filter', () => {
   assert.equal(u.searchParams.get('q'), 'Mistrz i Małgorzata');
   assert.equal(u.searchParams.get('limit'), String(S.BOOK_RESULTS));
   assert.match(u.searchParams.get('fields'), /editions\.isbn/);
+  assert.equal(u.searchParams.has('lang'), false);
+  assert.equal(new URL(S.bookSearchUrl('solaris', { lang: 'nl' })).searchParams.get('lang'), 'nl');
+  assert.equal(new URL(S.bookSearchUrl('solaris', { lang: 'xx&q=1' })).searchParams.has('lang'), false);
+  assert.equal(new URL(S.bookSearchUrl('solaris', { limit: 3 })).searchParams.get('limit'), '3');
+});
+
+test('the languages one reads: known codes, each once', () => {
+  assert.deepEqual(S.parseLanguages(['pl', 'en-GB', 'EN', 'nl_NL', 'xx', 7, null, 'nb', 'nn-NO']), ['pl', 'en', 'nl', 'no']);
+  assert.deepEqual(S.parseLanguages('pl'), []);
+  assert.deepEqual(S.parseLanguages(S.BOOK_LANGUAGES).length, 20);
+  assert.deepEqual(S.defaultLanguages(['nl-NL', 'en-US', 'pl']), ['pl', 'nl', 'en']);
+  assert.deepEqual(S.defaultLanguages(undefined), ['pl']);
 });
 
 test('books from an Open Library answer: the matching edition, each work once, junk dropped', () => {
@@ -522,6 +534,34 @@ test('books from an Open Library answer: the matching edition, each work once, j
   ]);
   assert.deepEqual(S.parseBooks(null), []);
   assert.deepEqual(S.parseBooks({ docs: 'nope' }), []);
+});
+
+test('books in a language: a work without an edition in it keeps the edition matching the words', () => {
+  const work = (n, edition) => ({ key: `/works/OL${n}W`, title: `Work ${n}`, editions: { docs: [edition] } });
+  const inDutch = S.parseBooks(
+    {
+      docs: [
+        work(1, { title: 'De onoverwinnelijke', language: ['dut'] }),
+        work(2, { title: 'Der Unbesiegbare', language: ['ger'] }),
+        work(3, { title: 'Bez języka' }),
+        work(4, { title: 'Alleen hier', language: ['ger'] }),
+      ],
+    },
+    'nl',
+  );
+  assert.deepEqual(inDutch.map((b) => [b.title, !!b.otherLanguage]), [
+    ['De onoverwinnelijke', false],
+    ['Der Unbesiegbare', true],
+    ['Bez języka', true],
+    ['Alleen hier', true],
+  ]);
+  const typed = S.parseBooks({
+    docs: [work(1, { title: 'The Invincible', language: ['eng'] }), work(2, { title: 'Niezwyciężony', language: ['pol'] }), work(3, { title: 'Typed' })],
+  });
+  assert.equal(typed.some((b) => 'otherLanguage' in b), false);
+  const books = S.booksInLanguage(inDutch, typed);
+  assert.deepEqual(books.map((b) => b.title), ['De onoverwinnelijke', 'Niezwyciężony', 'Typed', 'Alleen hier']);
+  assert.equal(books.some((b) => 'otherLanguage' in b), false);
 });
 
 test('a found book is added with its page data, once', () => {
