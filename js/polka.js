@@ -1,100 +1,42 @@
-// The public page of a shelf: polka.html?p=<folder>/<slug>[&r=<owner/repo>].
+// The public page of a shelf: polka.html?p=<folder>/<slug>[&r=<owner/repo>],
+// or a static page built by tools/build-site.mjs (polka/<folder>/<slug>/),
+// which already holds the list and says which shelf it is in data-shelf.
 // Reads the shelf file the app published (see publishShelves in sync.js)
-// from raw.githubusercontent.com; needs no account and no app data.
+// from raw.githubusercontent.com; a static page falls back to the copy built
+// with it, and keeps what it has when neither loads. Needs no account and no
+// app data.
 
-import { fold } from './store.js';
+import { esc, matching, listHtml, parseShelf, shelfHtml } from './shelf-view.js';
 import { pageShelfRepo, parseRepo, parseShelfPath, shelfRawUrl } from './sync.js';
 
-const KIND_ONE = {
-  article: 'Artykuł',
-  blog: 'Blog',
-  paper: 'Publikacja',
-  pdf: 'PDF',
-  video: 'Wideo',
-  podcast: 'Podcast',
-  thread: 'Wpis',
-  book: 'Książka',
-};
-
 const app = document.getElementById('app');
-const esc = (s) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const dateFmt = new Intl.DateTimeFormat('pl', { day: 'numeric', month: 'short', year: 'numeric' });
-const day = (ms) => (Number.isFinite(ms) && ms > 0 ? dateFmt.format(ms) : '');
-const plural = (n, one, few, many) => (n === 1 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
-const countText = (n, kind) => `${n} ${kind === 'book' ? plural(n, 'książka', 'książki', 'książek') : plural(n, 'pozycja', 'pozycje', 'pozycji')}`;
-const safeUrl = (u) => (/^https?:\/\//i.test(String(u ?? '')) ? String(u) : null);
 
 let shelf = null;
 let query = '';
 
-function itemView(i, shelfKind) {
-  const info = [
-    i.author,
-    i.date ? String(i.date).slice(0, i.kind === 'book' ? 4 : 10) : '',
-    !shelfKind && KIND_ONE[i.kind] ? KIND_ONE[i.kind] : '',
-    i.site && i.kind !== 'book' ? i.site : '',
-    i.readAt ? `przeczytano ${day(i.readAt)}` : i.status === 'unread' ? `dodano ${day(i.addedAt)}` : '',
-  ].filter(Boolean);
-  const rating = Number.isInteger(i.rating) && i.rating >= 1 && i.rating <= 5 ? i.rating : 0;
-  const url = safeUrl(i.url);
-  const title = url
-    ? `<a class="item-title" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>`
-    : `<span class="item-title">${esc(i.title)}</span>`;
-  const cover = /^https:\/\//.test(String(i.cover ?? ''))
-    ? `<img class="shelf-cover" src="${esc(i.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
-    : '';
-  return `<li class="item shelf-item${cover ? ' with-cover' : ''}">${cover}<div class="item-body">
-    ${title}
-    ${info.length ? `<p class="item-info">${info.map(esc).join(' · ')}</p>` : ''}
-    ${i.description ? `<p class="item-desc">${esc(i.description)}</p>` : ''}
-    ${rating ? `<p class="stars" role="img" aria-label="Ocena: ${rating} z 5">${'★'.repeat(rating)}${'☆'.repeat(5 - rating)}</p>` : ''}
-    ${i.note ? `<p class="item-note">${esc(i.note)}</p>` : ''}
-  </div></li>`;
-}
-
-function matching() {
-  const words = fold(query).split(/\s+/).filter(Boolean);
-  if (!words.length) return shelf.items;
-  return shelf.items.filter((i) => {
-    const h = fold([i.title, i.author, i.date, i.site, i.description, i.note].filter(Boolean).join(' \n '));
-    return words.every((w) => h.includes(w));
-  });
-}
-
-function renderList() {
-  const items = matching();
-  const box = document.getElementById('shelf-items');
-  box.innerHTML = items.length
-    ? `<ul class="items">${items.map((i) => itemView(i, shelf.kind)).join('')}</ul>`
-    : '<p class="empty">Nic tu nie pasuje.</p>';
-  // A cover that does not load (or is Open Library's empty pixel) goes.
+// A cover that does not load (or is Open Library's empty pixel) goes.
+function watchCovers(box) {
   for (const img of box.querySelectorAll('.shelf-cover')) {
     const drop = () => {
       img.closest('.shelf-item')?.classList.remove('with-cover');
       img.remove();
     };
+    if (img.complete && img.naturalWidth < 5) drop();
     img.addEventListener('error', drop);
     img.addEventListener('load', () => img.naturalWidth < 5 && drop());
   }
 }
 
+function renderList() {
+  const box = document.getElementById('shelf-items');
+  box.innerHTML = listHtml(matching(shelf.items, query), shelf.kind);
+  watchCovers(box);
+}
+
 function render() {
   document.title = `${shelf.name} — Doczytania`;
-  const facts = [countText(shelf.items.length, shelf.kind), shelf.changedAt ? `ostatnia zmiana ${day(shelf.changedAt)}` : ''].filter(Boolean);
-  app.innerHTML = `<header class="shelf-header">
-      <h1>${esc(shelf.name)}</h1>
-      ${shelf.description ? `<p class="shelf-desc">${esc(shelf.description)}</p>` : ''}
-      <p class="item-info">${facts.map(esc).join(' · ')}</p>
-    </header>
-    ${shelf.items.length > 8
-      ? `<form class="search" role="search" onsubmit="return false">
-      <input id="q" type="search" enterkeyhint="search" placeholder="Szukaj na półce" autocomplete="off" spellcheck="false" aria-label="Szukaj na półce">
-    </form>`
-      : ''}
-    <div id="shelf-items"></div>
-    <p class="version">Półka z <a href="./">Doczytań</a></p>`;
-  renderList();
+  app.innerHTML = shelfHtml(shelf);
+  watchCovers(app);
   document.getElementById('q')?.addEventListener('input', (e) => {
     query = e.target.value;
     renderList();
@@ -105,27 +47,40 @@ function fail(text) {
   app.innerHTML = `<header class="shelf-header"><h1>Półka</h1></header><p class="empty">${esc(text)}</p>`;
 }
 
+async function load(url) {
+  const res = await fetch(url);
+  if (!res.ok) return { status: res.status };
+  return { shelf: parseShelf(await res.json()) };
+}
+
 async function start() {
+  const built = parseShelfPath(app.dataset.shelf ?? '');
   const params = new URLSearchParams(location.search);
-  const path = parseShelfPath(params.get('p'));
+  const path = built ?? parseShelfPath(params.get('p'));
   const repo = parseRepo(params.get('r') ?? '') ?? pageShelfRepo(location.href);
   if (!path || !repo) return fail('W adresie brakuje półki.');
-  let res;
-  try {
-    res = await fetch(shelfRawUrl(repo, path));
-  } catch {
-    return fail('Nie udało się wczytać półki. Sprawdź połączenie z internetem.');
+  const sources = [shelfRawUrl(repo, path)];
+  // The copy on this site, if its static pages are built (not for shelves
+  // of another repository).
+  if (built) sources.push(new URL('polka.json', location.href).href);
+  else if (!params.get('r')) sources.push(new URL(`polka/${path}/polka.json`, location.href).href);
+  let status = null;
+  for (const url of sources) {
+    try {
+      const got = await load(url);
+      if (got.shelf) {
+        shelf = got.shelf;
+        return render();
+      }
+      status ??= got.status ?? 'bad';
+    } catch {
+      status ??= 'network';
+    }
   }
-  if (res.status === 404) return fail('Nie ma takiej półki. Jeśli dopiero ją opublikowano, pojawi się tu po kilku minutach.');
-  try {
-    if (!res.ok) throw new Error();
-    const data = await res.json();
-    if (!data || data.doczytaniaShelf !== 1 || !Array.isArray(data.items)) throw new Error();
-    shelf = { name: String(data.name || 'Półka'), description: data.description, kind: data.kind, changedAt: data.changedAt, items: data.items };
-  } catch {
-    return fail('Nie udało się wczytać półki.');
-  }
-  render();
+  if (built) return watchCovers(app); // the list the page was built with
+  if (status === 404) return fail('Nie ma takiej półki. Jeśli dopiero ją opublikowano, pojawi się tu po kilku minutach.');
+  if (status === 'network') return fail('Nie udało się wczytać półki. Sprawdź połączenie z internetem.');
+  return fail('Nie udało się wczytać półki.');
 }
 
 start();

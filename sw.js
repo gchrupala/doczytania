@@ -3,7 +3,7 @@
 // Bump VERSION with every change to the app files. The browser then installs
 // this worker again with the new files, and the page reloads into them
 // (see the controllerchange handler in js/app.js).
-const VERSION = 'v19';
+const VERSION = 'v20';
 const PREFIX = 'doczytania-app-';
 const APP_CACHE = `${PREFIX}${VERSION}`;
 const APP_FILES = [
@@ -16,6 +16,7 @@ const APP_FILES = [
   'js/sync.js',
   'polka.html',
   'js/polka.js',
+  'js/shelf-view.js',
   'manifest.webmanifest',
   'icons/icon.svg',
   'icons/icon-192.png',
@@ -100,6 +101,9 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  // Static shelf pages and their files (built by tools/build-site.mjs) change
+  // with every publish: always from the network.
+  if (url.pathname.startsWith(new URL('polka/', self.registration.scope).pathname)) return;
   // The shelf page is a page of its own; every other page is the app.
   const page = url.pathname.endsWith('/polka.html') ? 'polka.html' : './';
   const key = request.mode === 'navigate' ? new URL(page, self.registration.scope).href : request;

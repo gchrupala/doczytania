@@ -22,6 +22,8 @@ Strona pokazuje okładkę (książki), tytuł, autora, rok, opis i datę przeczy
 
 Jak to działa: po każdej synchronizacji aplikacja zapisuje pliki publicznych półek w publicznym repozytorium, na osobnej gałęzi `shelves` (domyślnie w tym repozytorium): `<imię>/<półka>.json`. `polka.html` czyta je z raw.githubusercontent.com, więc zmiany widać po kilku minutach (pamięć podręczna GitHuba). Token z synchronizacji musi mieć także to repozytorium z uprawnieniem „Contents: Read and write” (ustawienia tokena → Repository access). Gałąź `shelves` aplikacja zakłada sama. Gałąź nie ma historii: każda publikacja zastępuje ją jednym nowym commitem, więc to, co zniknie z półki, znika też z repozytorium (GitHub może jeszcze przez jakiś czas pokazywać stary commit pod jego identyfikatorem). Foldery innych osób na tej gałęzi i pozostałe gałęzie zostają bez zmian.
 
+Strony statyczne: workflow `.github/workflows/pages.yml` buduje stronę aplikacji razem z gotową stroną HTML każdej opublikowanej półki, `polka/<imię>/<półka>/` (np. `https://grzegorz.chrupala.me/doczytania/polka/grzegorz/przeczytane-ksiazki/`). Taką stronę przeczyta też program bez JavaScriptu (wyszukiwarki, podglądy linków, asystenci AI); w przeglądarce strona i tak wczytuje najnowszy plik półki i ma wyszukiwanie. Po publikacji aplikacja prosi repozytorium o ponowne zbudowanie strony (zdarzenie `doczytania-shelves`). Workflow publikuje tylko wtedy, gdy w ustawieniach repozytorium Pages bierze stronę z GitHub Actions (Settings → Pages → Build and deployment → Source: GitHub Actions).
+
 ## Synchronizacja z GitHubem
 
 Tak jak w Myo: dane trafiają do pliku `<imię>/doczytania.json` w prywatnym repozytorium (domyślnie `gchrupala/app-data`), przez API GitHuba i token fine-grained z uprawnieniem „Contents: Read and write”. Wystarczy ten sam token co w Myo; na tym samym urządzeniu formularz sam go podpowiada. Folder z imienia powstaje tak samo jak w Myo i MaxApki.
@@ -61,6 +63,8 @@ npm test    # testy logiki (Node 18+)
 | `js/sync.js` | synchronizacja z plikiem w repozytorium GitHub, wysyłanie PDF-ów, pobieranie tekstów i publikowanie półek |
 | `js/reader.js` | Markdown → HTML w widoku czytania (tylko to, co pisze pymupdf4llm; reszta jest escapowana) |
 | `polka.html`, `js/polka.js` | publiczna strona półki (czyta pliki z gałęzi `shelves`) |
+| `js/shelf-view.js` | HTML półki, wspólny dla `polka.js` i stron statycznych |
+| `tools/build-site.mjs`, `.github/workflows/pages.yml` | strony statyczne półek i publikacja strony na GitHub Pages |
 | `js/app.js` | widoki i obsługa zdarzeń |
 | `sw.js` | praca bez internetu, odbieranie udostępnionych plików |
 | `test/` | testy `node --test` dla `store.js`, `sync.js` i `reader.js` |

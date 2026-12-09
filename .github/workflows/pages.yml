@@ -1,0 +1,70 @@
+name: Strona
+
+# Builds the site: the app as it is on main, plus a static page for every
+# published shelf (tools/build-site.mjs), so shelves can be read without
+# JavaScript. Runs on a push to main, when the app has published shelves
+# (the repository dispatch sent by publishShelves in js/sync.js) and by hand.
+# Deploys only when Pages takes the site from GitHub Actions
+# (Settings → Pages → Build and deployment → Source).
+
+on:
+  push:
+    branches: [main]
+  repository_dispatch:
+    types: [doczytania-shelves]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      type: ${{ steps.pages.outputs.type }}
+    steps:
+      - id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null || echo none)
+          echo "type=$type" >> "$GITHUB_OUTPUT"
+          if [ "$type" != workflow ]; then
+            echo "::notice::Pages nie bierze strony z GitHub Actions (źródło: $type), więc nic nie publikuję. Settings → Pages → Source: GitHub Actions."
+          fi
+
+  deploy:
+    needs: source
+    if: needs.source.outputs.type == 'workflow'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build
+        env:
+          TZ: Europe/Amsterdam
+        run: |
+          mkdir -p _site "$RUNNER_TEMP/shelves"
+          git archive HEAD | tar -x -C _site
+          rm -rf _site/.github _site/test _site/tools
+          if git fetch --depth=1 origin shelves; then
+            git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/shelves"
+          fi
+          node tools/build-site.mjs "$RUNNER_TEMP/shelves" _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4

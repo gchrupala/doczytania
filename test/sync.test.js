@@ -226,6 +226,10 @@ function fakeGitHub() {
       gh.refs[b.ref.replace('refs/heads/', '')] = b.sha;
       return json(201, {});
     }
+    if (method === 'POST' && path === 'dispatches') {
+      gh.dispatches = [...(gh.dispatches ?? []), b.event_type];
+      return gh.failDispatch ? json(403, {}) : json(204, {});
+    }
     if (method === 'PATCH' && path === 'git/refs/heads/shelves') {
       assert.equal(b.force, true);
       gh.refs.shelves = b.sha;
@@ -260,6 +264,10 @@ test('publishing creates the branch, writes new and changed shelves, removes oth
   assert.deepEqual(await publish({ 'a.json': 'A2\n' }), { written: 0, deleted: 0 });
   assert.deepEqual(gh.files(), before);
   assert.equal(history(), 0);
+  // Each publish asks for the site to be built again; a refusal is no error.
+  assert.deepEqual(gh.dispatches, ['doczytania-shelves', 'doczytania-shelves', 'doczytania-shelves']);
+  gh.failDispatch = true;
+  assert.deepEqual(await publish({ 'a.json': 'A3\n' }), { written: 1, deleted: 0 });
   // The other branches are not touched.
   assert.equal(gh.refs.main, 'c0');
   assert.ok(gh.calls.every((c) => !c.includes('main')));

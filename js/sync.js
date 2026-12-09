@@ -258,6 +258,8 @@ export async function gitBlobSha(text) {
   return [...hash].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export const SHELVES_EVENT = 'doczytania-shelves';
+
 const SHELF_README = `# Doczytania: publiczne półki
 
 Pliki półek opublikowanych w Doczytaniach (folder osoby, plik półki). Aplikacja zapisuje je sama
@@ -270,7 +272,8 @@ po synchronizacji; strona półki to polka.html w aplikacji.
 // gone from the repository too (GitHub can still serve an old commit by its
 // id until it cleans up). Everything else on the branch, such as other
 // people's folders, stays as it is, and other branches are not touched.
-// Creates the branch when it is missing. Two people publishing to one
+// Creates the branch when it is missing, and asks the repository to build
+// its site again (static shelf pages). Two people publishing to one
 // repository at the same moment can undo each other's change until their
 // shelf changes again. Returns { written, deleted }; throws SyncError.
 export async function publishShelves({ repo, token, folder, files, branch = SHELF_BRANCH, fetch: fetchFn = (...a) => globalThis.fetch(...a) }) {
@@ -340,5 +343,12 @@ export async function publishShelves({ repo, token, folder, files, branch = SHEL
   const commit = await data(await call('git/commits', 'POST', { message: 'Doczytania: publiczne półki', tree: treeSha, parents: [] }));
   if (base) await call(`git/refs/${ref}`, 'PATCH', { sha: commit.sha, force: true });
   else await call('git/refs', 'POST', { ref: `refs/heads/${branch}`, sha: commit.sha });
+  // Tells the repository's site to build its static shelf pages again
+  // (.github/workflows/pages.yml); a repository without one ignores it.
+  try {
+    await call('dispatches', 'POST', { event_type: SHELVES_EVENT });
+  } catch {
+    // The shelves are published; the static pages catch up with the next one.
+  }
   return { written, deleted };
 }
