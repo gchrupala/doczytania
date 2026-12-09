@@ -651,7 +651,9 @@ export function bookOnList(items, book) {
 }
 
 // Adds a book found in Open Library. Its author, year, cover and ISBN are
-// its page data at once (fetched now), so the Action has nothing to fetch.
+// its page data at once (fetched now), so the Action has nothing to fetch;
+// mobile: true (Open Library pages have a phone version) spares it the
+// check it makes once for every page without one.
 // Returns { item, existed } as addItem.
 export function addBook(doc, book, now, random) {
   const res = addItem(doc, { url: book?.url, title: book?.title, kind: 'book' }, now, random);
@@ -665,6 +667,7 @@ export function addBook(doc, book, now, random) {
     date: book.year ? String(book.year) : '',
     cover: book.cover,
     isbn: book.isbn,
+    mobile: true,
   });
   res.item.meta = meta;
   return res;

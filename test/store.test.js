@@ -543,6 +543,7 @@ test('a found book is added with its page data, once', () => {
     date: '1966',
     cover: 'https://covers.openlibrary.org/b/id/12857086-M.jpg',
     isbn: '9788375108552',
+    mobile: true,
   });
   // Nothing left for the Action to fetch.
   assert.equal(S.waitingForMeta(doc), false);
