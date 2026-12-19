@@ -619,3 +619,226 @@ test('a found book already on the list: by its page, or by title and author', ()
   const added = S.addBook(doc, master, min(1), rnd).item;
   assert.equal(S.bookOnList(doc.items, master), added);
 });
+
+// ---------- recommendations ----------
+
+const book = (doc, n, { rating = 0, read = false, author = 'Stanisław Lem', title = `Książka ${n}` } = {}, at = min(n)) => {
+  const item = S.addBook(doc, { url: `https://openlibrary.org/works/OL${n}W`, title, author }, at, rnd).item;
+  if (read) S.updateItem(doc, item.id, { status: 'read' }, at);
+  if (rating) S.updateItem(doc, item.id, { rating }, at);
+  return item;
+};
+
+test('subjects as terms: parts of each once, no generic parts, catalogue labels or people', () => {
+  const terms = S.subjectTerms([
+    'Fiction, science fiction, general',
+    'Science fiction',
+    'Space ships -- Fiction.',
+    'nyt:combined-print-and-e-book-fiction=2008-01-01',
+    'Accessible book',
+    'Protected DAISY',
+    'Lem, Stanisław, 1921-2006',
+    'Polish Science fiction',
+    'Reading Level-Grade 11',
+    'Planets (Fiction)',
+    42,
+  ]);
+  assert.deepEqual(terms, [
+    { key: 'science fiction', label: 'science fiction' },
+    { key: 'space ships', label: 'Space ships' },
+    { key: 'polish science fiction', label: 'Polish Science fiction' },
+    { key: 'planets', label: 'Planets' },
+  ]);
+  assert.deepEqual(S.subjectTerms(null), []);
+  assert.equal(S.subjectTerms(Array.from({ length: 30 }, (_, i) => `Temat ${String.fromCharCode(97 + i)}x`)).length, 15);
+});
+
+test('search answers keep subjects and readers for recommendations, not in the saved book', () => {
+  const [solaris] = S.parseBooks({
+    docs: [
+      {
+        key: '/works/OL1W',
+        title: 'Solaris',
+        author_name: ['Stanisław Lem'],
+        subject: ['Science fiction', '  Planets ', 7, ''],
+        already_read_count: 40,
+        want_to_read_count: 60,
+        ratings_average: 4.1234,
+        ratings_count: 25,
+      },
+      { key: '/works/OL2W', title: 'B', ratings_average: 9, ratings_count: 3, already_read_count: -1 },
+    ],
+  });
+  assert.deepEqual(solaris.subjects, ['Science fiction', 'Planets']);
+  assert.equal(solaris.readers, 100);
+  assert.deepEqual(solaris.ratings, { average: 4.12, count: 25 });
+  const doc = S.emptyDoc();
+  const item = S.addBook(doc, solaris, T0, rnd).item;
+  assert.equal(JSON.stringify(item).includes('Planets'), false);
+  assert.equal(JSON.stringify(item).includes('readers'), false);
+  assert.match(new URL(S.bookSearchUrl('solaris')).searchParams.get('fields'), /(^|,)subject(,|$)/);
+});
+
+test('the books that say most about one’s taste: high ratings first, low ones never', () => {
+  const doc = S.emptyDoc();
+  const unread = book(doc, 1);
+  const five = book(doc, 2, { read: true, rating: 5 });
+  const two = book(doc, 3, { read: true, rating: 2 });
+  const read = book(doc, 4, { read: true });
+  const four = book(doc, 5, { read: true, rating: 4 });
+  S.addItem(doc, { url: 'https://example.com/artykul' }, min(6), rnd);
+  assert.deepEqual(S.recommendationSeeds(doc.items).map((i) => i.id), [five.id, four.id, read.id, unread.id]);
+  assert.deepEqual(S.recommendationSeeds(doc.items, { max: 2 }).map((i) => i.id), [five.id, four.id]);
+  assert.deepEqual(S.recommendationSeeds(doc.items, { seedId: two.id }).map((i) => i.id), [two.id]);
+  assert.equal(S.bookWeight(two), -0.5);
+  // A Goodreads rating in the note counts.
+  const gr = S.addItem(doc, { url: 'https://www.goodreads.com/book/show/1', note: '★☆☆☆☆ (1/5)\nNudne.' }, min(7), rnd).item;
+  assert.equal(S.bookWeight(gr), -1);
+});
+
+test('the subjects of a book of the list: looked up by title and author, its own work preferred', () => {
+  const doc = S.emptyDoc();
+  const ol = book(doc, 7, { title: 'Solaris: powieść', author: 'Stanisław Lem, Jan Kowalski' });
+  const u = new URL(S.subjectLookupUrl(ol));
+  assert.equal(u.searchParams.get('q'), 'Solaris Stanisław Lem');
+  assert.equal(S.subjectKey(ol), 'OL7W');
+  const answer = {
+    docs: [
+      { key: '/works/OL99W', title: 'Solaris', author_name: ['Stanisław Lem'], subject: ['Other'] },
+      { key: '/works/OL7W', title: 'Solaris', author_name: ['Stanisław Lem'], subject: ['Science fiction'] },
+    ],
+  };
+  assert.deepEqual(S.parseSubjectLookup(answer, ol), ['Science fiction']);
+  const gr = S.addItem(doc, { url: 'https://www.goodreads.com/book/show/95558', title: 'Solaris' }, T0, rnd).item;
+  gr.meta = { fetchedAt: T0, author: 'Stanislaw Lem' };
+  assert.equal(S.subjectKey(gr), 'goodreads.com/book/show/95558');
+  assert.deepEqual(S.parseSubjectLookup(answer, gr), ['Other']);
+  assert.deepEqual(S.parseSubjectLookup({ docs: [{ key: '/works/OL5W', title: 'Inna', subject: ['X'] }] }, gr), []);
+  assert.deepEqual(S.parseSubjectLookup(null, gr), []);
+  assert.equal(S.subjectLookupUrl({ ...gr, title: 'x', meta: undefined, url: 'https://x.org/a' }), null);
+});
+
+// A list: two loved science fiction books by Lem, a disliked romance, a
+// thriller to read; subjects as Open Library has them.
+function tasteFixture() {
+  const doc = S.emptyDoc();
+  const solaris = book(doc, 1, { read: true, rating: 5, title: 'Solaris' });
+  const eden = book(doc, 2, { read: true, rating: 4, title: 'Eden' });
+  const romance = book(doc, 3, { read: true, rating: 1, title: 'Romans', author: 'Ktoś Inny' });
+  const thriller = book(doc, 4, { title: 'Thriller', author: 'Jo Nesbø' });
+  const subjects = {
+    OL1W: ['Science fiction', 'Planets -- Fiction', 'Polish fiction'],
+    OL2W: ['Fiction, science fiction, general', 'Space ships', 'Polish fiction'],
+    OL3W: ['Love stories', 'Fiction, romance, general'],
+    OL4W: ['Detective and mystery stories', 'Polish fiction'],
+  };
+  const profile = S.tasteProfile(doc.items, (i) => subjects[S.subjectKey(i)] ?? null);
+  return { doc, profile, solaris, eden, romance, thriller };
+}
+
+test('the taste profile: subjects and authors weighted by ratings, with the books they come from', () => {
+  const { profile, solaris, eden, romance } = tasteFixture();
+  const sf = profile.terms.get('science fiction');
+  assert.equal(sf.label, 'Science fiction');
+  assert.ok(Math.abs(sf.weight - (3 / Math.sqrt(3) + 2 / Math.sqrt(3))) < 1e-9);
+  assert.deepEqual(sf.books.map(([id]) => id), [solaris.id, eden.id]);
+  assert.ok(profile.terms.get('love stories').weight < 0);
+  assert.deepEqual(profile.terms.get('love stories').books, []);
+  assert.equal(profile.authors.get('stanislaw lem').weight, 5);
+  assert.ok(profile.terms.get('polish fiction').weight > sf.weight);
+  assert.equal(profile.terms.has('romance'), true);
+  // Books like one: every subject of that book alone.
+  const one = S.tasteProfile([romance], () => ['Love stories'], () => 1);
+  assert.equal(one.terms.get('love stories').weight, 1);
+});
+
+test('the searches: the strongest subjects first, then a weighted draw; authors of loved books', () => {
+  const { profile } = tasteFixture();
+  const qs = S.recommendationQueries(profile, { subjects: 3, random: () => 0 });
+  assert.deepEqual(
+    qs.map((q) => [q.type, q.value]),
+    [
+      ['subject', 'Polish fiction'],
+      ['subject', 'Science fiction'],
+      ['subject', 'Planets'],
+      ['author', 'Stanisław Lem'],
+    ],
+  );
+  // Another draw gives another third subject; negative ones never come.
+  const other = S.recommendationQueries(profile, { subjects: 3, random: () => 0.99 });
+  assert.notEqual(other[2].value, 'Planets');
+  assert.equal(S.recommendationQueries(profile, { subjects: 10 }).some((q) => q.value === 'Love stories'), false);
+  const u = new URL(S.recommendationUrl(qs[0], { lang: 'pl' }));
+  assert.equal(u.searchParams.get('subject'), 'Polish fiction');
+  assert.equal(u.searchParams.get('lang'), 'pl');
+  assert.match(u.searchParams.get('fields'), /subject/);
+  assert.equal(new URL(S.recommendationUrl(qs[3])).searchParams.get('author'), 'Stanisław Lem');
+  assert.equal(S.recommendationUrl({ type: 'subject', value: '  ' }), null);
+});
+
+test('recommendations: ranked by the profile, without books on the list, turned down or of another language', () => {
+  const { doc, profile, solaris, eden } = tasteFixture();
+  const ol = (n, title, author, subject, extra = {}) => ({ key: `/works/OL${n}W`, title, author_name: [author], subject, ...extra });
+  const results = [
+    {
+      query: { type: 'subject', key: 'science fiction', value: 'Science fiction' },
+      books: S.parseBooks({
+        docs: [
+          ol(1, 'Solaris', 'Stanisław Lem', ['Science fiction']), // on the list
+          ol(10, 'Diuna', 'Frank Herbert', ['Science fiction', 'Planets']),
+          ol(11, 'Kochanie', 'Ktoś', ['Love stories', 'Science fiction']),
+          ol(12, 'Nudy', 'Ktoś Trzeci', ['Love stories']),
+          ol(13, 'Fiasko', 'Stanisław Lem', ['Science fiction', 'Space ships'], { already_read_count: 500 }),
+          ol(14, 'Niezwyciężony', 'Stanisław Lem', ['Science fiction']),
+          ol(15, 'Cyberiada', 'Stanisław Lem', ['Science fiction']),
+          ol(16, 'Odrzucona', 'Ktoś', ['Science fiction']),
+        ],
+      }),
+    },
+    {
+      query: { type: 'subject', key: 'planets', value: 'Planets' },
+      books: S.parseBooks({ docs: [ol(10, 'Diuna', 'Frank Herbert', ['Science fiction', 'Planets']), ol(17, 'Bez tematów', 'Ktoś Czwarty')] }),
+    },
+  ];
+  S.dismissBook(doc, 'https://openlibrary.org/works/OL16W', min(10));
+  const recs = S.rankRecommendations(results, profile, doc.items, doc.dismissed);
+  const titles = recs.map((r) => r.book.title);
+  assert.deepEqual(titles.slice(0, 2), ['Fiasko', 'Diuna']);
+  assert.equal(titles.includes('Solaris'), false); // on the list
+  assert.equal(titles.includes('Odrzucona'), false); // turned down
+  assert.equal(titles.includes('Nudy'), false); // only a disliked subject
+  assert.ok(titles.includes('Bez tematów')); // the subject it was found under counts
+  assert.equal(titles.filter((t) => ['Fiasko', 'Niezwyciężony', 'Cyberiada'].includes(t)).length, 2); // two per author
+  assert.ok(titles.indexOf('Kochanie') > titles.indexOf('Diuna'));
+  const fiasko = recs[0];
+  assert.equal(fiasko.sameAuthor, true);
+  assert.deepEqual(fiasko.because, [solaris.id, eden.id]);
+  assert.deepEqual(fiasko.topics, ['Science fiction', 'Space ships']);
+  assert.equal('readers' in fiasko.book, false);
+  const diuna = recs[1];
+  assert.equal(diuna.sameAuthor, false);
+  assert.deepEqual(diuna.topics, ['Science fiction', 'Planets']);
+  assert.deepEqual(S.rankRecommendations(results, profile, doc.items, doc.dismissed, { max: 1 }).length, 1);
+  // A book found only in another language than the one asked for goes.
+  const foreign = [{ query: results[0].query, books: [{ ...results[0].books[1], otherLanguage: true }] }];
+  assert.equal(S.rankRecommendations(foreign, profile, doc.items, {}, { onlyLanguage: true }).length, 0);
+  assert.equal(S.rankRecommendations(foreign, profile, doc.items, {}).length, 1);
+});
+
+test('books turned down stay so on every device; taking one back wins when later', () => {
+  const a = S.emptyDoc();
+  const b = S.emptyDoc();
+  const url = 'https://openlibrary.org/works/OL5W';
+  S.dismissBook(a, url, min(1));
+  assert.equal(S.isDismissed(a, url), true);
+  let m = S.mergeDocs(a, b);
+  assert.equal(S.isDismissed(m, 'https://openlibrary.org/works/OL5W/'), true);
+  S.dismissBook(b, url, min(2), true);
+  m = S.mergeDocs(a, b);
+  assert.equal(S.isDismissed(m, url), false);
+  assert.deepEqual(S.mergeDocs(b, a).dismissed, m.dismissed);
+  // Old data without the field load; junk goes.
+  assert.deepEqual(S.parseDoc({ items: [] }).dismissed, {});
+  assert.deepEqual(S.parseDoc({ items: [], dismissed: { x: 'y', z: 0, k: 5 } }).dismissed, { k: 5 });
+  assert.equal(S.stableJson(S.mergeDocs(S.parseDoc({ items: [] }), null)), S.stableJson(S.parseDoc({ items: [] })));
+});

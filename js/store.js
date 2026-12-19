@@ -3,7 +3,8 @@
 // passed in as an argument.
 //
 // The whole state is one document, the same one that is synced:
-//   { doczytania: 1, items: [Item], shelves: [Shelf], tombstones: { id: deletedAt } }
+//   { doczytania: 1, items: [Item], shelves: [Shelf], tombstones: { id: deletedAt },
+//     dismissed: { urlKey: at } (books recommended and turned down, see below) }
 // Item:
 //   id, url, title (typed or shared, may be ''), note, tags [string],
 //   kind ('' = guessed from the address), status ('unread' | 'read'),
@@ -28,7 +29,7 @@ export const STATUSES = ['unread', 'read'];
 const MAX_TAGS = 20;
 const MAX_TEXT = 2000;
 
-export const emptyDoc = () => ({ doczytania: DOC_VERSION, items: [], shelves: [], tombstones: {} });
+export const emptyDoc = () => ({ doczytania: DOC_VERSION, items: [], shelves: [], tombstones: {}, dismissed: {} });
 
 // ---------- addresses ----------
 
@@ -578,6 +579,11 @@ const BOOK_FIELDS = [
   'author_name',
   'first_publish_year',
   'cover_i',
+  'subject',
+  'ratings_average',
+  'ratings_count',
+  'already_read_count',
+  'want_to_read_count',
   'editions',
   'editions.key',
   'editions.title',
@@ -635,7 +641,9 @@ const coverUrl = (id) => (Number.isInteger(id) && id > 0 ? `https://covers.openl
 
 // The books in an answer of the search, in its order, each work once.
 // With lang (that of the search), a book whose edition is not in that
-// language is marked otherLanguage.
+// language is marked otherLanguage. Subjects and the numbers of readers and
+// ratings, when the answer has them, are kept for recommendations; addBook
+// does not save them.
 export function parseBooks(json, lang = '') {
   const docs = isObj(json) && Array.isArray(json.docs) ? json.docs : [];
   const out = [];
@@ -660,6 +668,13 @@ export function parseBooks(json, lang = '') {
     const isbn = isbns.find((i) => i.length === 13) ?? isbns[0];
     if (isbn) book.isbn = isbn;
     if (MARC[lang] && !(Array.isArray(ed.language) && ed.language.includes(MARC[lang]))) book.otherLanguage = true;
+    const subjects = Array.isArray(d.subject) ? d.subject.map((x) => shortText(x, 100)).filter(Boolean).slice(0, MAX_SUBJECTS) : [];
+    if (subjects.length) book.subjects = subjects;
+    const readers = ['already_read_count', 'want_to_read_count'].reduce((n, k) => n + (Number.isInteger(d[k]) && d[k] > 0 ? d[k] : 0), 0);
+    if (readers) book.readers = readers;
+    if (Number.isInteger(d.ratings_count) && d.ratings_count > 0 && Number.isFinite(d.ratings_average) && d.ratings_average >= 1 && d.ratings_average <= 5) {
+      book.ratings = { average: Math.round(d.ratings_average * 100) / 100, count: d.ratings_count };
+    }
     out.push(book);
   }
   return out;
@@ -718,6 +733,259 @@ export function addBook(doc, book, now, random) {
   });
   res.item.meta = meta;
   return res;
+}
+
+// ---------- recommendations ----------
+//
+// Books like the ones on the list, found in Open Library. Books there have
+// subjects ("Science fiction", "Space ships -- Fiction"). The subjects of
+// the books rated high, read or waiting to be read add up to a profile (a
+// low rating counts against its subjects), and the books found under its
+// strongest subjects and authors are ranked by how well they match it. The
+// subjects of the books on the list are looked up from the app and kept on
+// the device, not in the document. A recommendation turned down goes into
+// doc.dismissed, so no device recommends it again.
+
+const MAX_SUBJECTS = 40;
+const TERMS_PER_BOOK = 15;
+export const MAX_SEEDS = 24;
+export const RECOMMENDATIONS = 20;
+const MAX_DISMISSED = 1000;
+
+// Parts of subjects that say nothing about what a book is about (folded).
+const GENERIC_TERMS = new Set([
+  'fiction', 'general', 'literature', 'novel', 'novels', 'roman', 'romans', 'powiesc', 'literatura', 'proza', 'fiction general',
+  'accessible book', 'protected daisy', 'in library', 'large type books', 'lending library', 'open library staff picks',
+  'translations into english', 'translations into polish', 'english language', 'fiction in english', 'long now manual for civilization',
+  'internet archive wishlist', 'overdrive', 'textbooks', 'readers', 'popular works', 'specimens', 'criticism and interpretation',
+  'history and criticism', 'juvenile literature', 'translations',
+]);
+const NOT_A_TERM = /^(nyt|award|series|reading level|grade \d)|[:=]|^\d/;
+// "Lem, Stanisław, 1921-2006": a person, not a subject.
+const PERSON_SUBJECT = /,\s*(\d{4}-(\d{4})?|-\d{4})\.?$/;
+
+// The subjects of a book as terms to compare: each part of a subject once
+// ("Fiction, science fiction, general" -> science fiction), generic parts
+// and catalogue labels left out. [{ key (folded), label }]
+export function subjectTerms(subjects) {
+  const out = [];
+  const seen = new Set();
+  for (const subject of Array.isArray(subjects) ? subjects : []) {
+    if (typeof subject !== 'string' || /^[a-z_]+:/i.test(subject.trim()) || PERSON_SUBJECT.test(subject.trim())) continue;
+    for (const part of subject.split(/\s*(?:--|[,;()[\]])\s*/)) {
+      const label = part.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+      const key = fold(label).replace(/[^\p{L}\p{N}&' -]+/gu, ' ').replace(/\s+/g, ' ').trim();
+      if (key.length < 3 || GENERIC_TERMS.has(key) || NOT_A_TERM.test(key) || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ key, label: label.slice(0, 60) });
+      if (out.length >= TERMS_PER_BOOK) return out;
+    }
+  }
+  return out;
+}
+
+// How much a book on the list says about one's taste: high ratings most,
+// a low one against.
+export function bookWeight(item) {
+  const r = ratingOf(item);
+  if (r) return [0, -1, -0.5, 0.5, 2, 3][r];
+  return item.status === 'read' ? 1 : 0.6;
+}
+
+// The Open Library work of an address, "OL…W", or null.
+export const workOf = (url) => /^https:\/\/openlibrary\.org\/works\/(OL\d+W)(\/|$)/.exec(String(url ?? ''))?.[1] ?? null;
+
+// Under which key the subjects of a book are kept on the device.
+export const subjectKey = (item) => workOf(item.url) ?? urlKey(item.url) ?? item.id;
+
+// The books whose subjects make the profile: the one asked for, or those
+// that say most about one's taste (then the latest), at most max.
+export function recommendationSeeds(items, { seedId = null, max = MAX_SEEDS } = {}) {
+  const books = items.filter((i) => kindOf(i) === 'book');
+  if (seedId) return books.filter((i) => i.id === seedId);
+  const when = (i) => i.readAt ?? i.addedAt;
+  return books
+    .filter((i) => bookWeight(i) > 0)
+    .sort((a, b) => bookWeight(b) - bookWeight(a) || when(b) - when(a) || (a.id < b.id ? -1 : 1))
+    .slice(0, max);
+}
+
+const authorNames = (item) =>
+  String(item.meta?.author ?? '')
+    .split(/\s*[,;&]\s*|\s+(?:i|and)\s+/)
+    .map((a) => a.replace(/\s+/g, ' ').trim())
+    .filter((a) => a.length > 2)
+    .slice(0, 2);
+
+const titleText = (t) => String(t ?? '').split(/\s*[:([]/)[0].replace(/\s+/g, ' ').trim();
+
+// The search that finds a book of the list in Open Library, for its
+// subjects: its title without a subtitle and its first author. Null when it
+// has no title.
+export function subjectLookupUrl(item) {
+  const title = titleText(titleOf(item));
+  if (title.length < 2) return null;
+  const q = [title, authorNames(item)[0]].filter(Boolean).join(' ').slice(0, 200);
+  const params = new URLSearchParams({ q, limit: '5', fields: 'key,title,author_name,subject' });
+  return `${OPEN_LIBRARY}/search.json?${params}`;
+}
+
+// The subjects of a book of the list from that search: of its own work when
+// the answer has it, else of a book of the same title and author. [] when
+// it is not there.
+export function parseSubjectLookup(json, item) {
+  const books = parseBooks(json);
+  const work = workOf(item.url);
+  const found = books.find((b) => work && workOf(b.url) === work) ?? books.find((b) => bookOnList([{ ...item, kind: 'book' }], b));
+  return found?.subjects ?? [];
+}
+
+// The taste of the list: subjects and authors with weights summed over the
+// books (a book's weight spread over its subjects), and for each the books
+// it comes from, strongest first. subjectsOf(item): the subjects of a book
+// in Open Library, or null when not known. weightOf: bookWeight, or another
+// (the same for all, for books like one).
+export function tasteProfile(items, subjectsOf, weightOf = bookWeight) {
+  const terms = new Map();
+  const authors = new Map();
+  const add = (map, key, label, id, w) => {
+    const entry = map.get(key) ?? { key, label, weight: 0, books: [] };
+    entry.weight += w;
+    if (w > 0) entry.books.push([id, w]);
+    map.set(key, entry);
+  };
+  for (const item of items) {
+    if (kindOf(item) !== 'book') continue;
+    const w = weightOf(item);
+    if (!w) continue;
+    const found = subjectTerms(subjectsOf(item) ?? []);
+    for (const t of found) add(terms, t.key, t.label, item.id, w / Math.sqrt(found.length));
+    for (const name of authorNames(item)) add(authors, fold(name), name, item.id, w);
+  }
+  for (const map of [terms, authors]) for (const e of map.values()) e.books.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  return { terms, authors };
+}
+
+// The first `fixed` of the ranked entries, then a draw weighted by weight
+// among the next ones, n in all: another round brings other books.
+function draw(ranked, fixed, n, pool, random) {
+  const chosen = ranked.slice(0, Math.min(fixed, n));
+  const rest = ranked.slice(chosen.length, chosen.length + pool);
+  while (chosen.length < n && rest.length) {
+    let r = random() * rest.reduce((sum, e) => sum + e.weight, 0);
+    let i = 0;
+    while (i < rest.length - 1 && (r -= rest[i].weight) > 0) i++;
+    chosen.push(...rest.splice(i, 1));
+  }
+  return chosen;
+}
+
+const byWeight = (a, b) => b.weight - a.weight || (a.key < b.key ? -1 : 1);
+
+// The searches for candidates: [{ type: 'subject' | 'author', key, value }].
+// Authors only of a book rated 4 or more, or of several read ones.
+export function recommendationQueries(profile, { subjects = 5, authors = 2, random = Math.random } = {}) {
+  const terms = [...profile.terms.values()].filter((t) => t.weight > 0).sort(byWeight);
+  const people = [...profile.authors.values()].filter((a) => a.weight >= 2).sort(byWeight);
+  return [
+    ...draw(terms, 2, subjects, 14, random).map((t) => ({ type: 'subject', key: t.key, value: t.label })),
+    ...draw(people, 1, authors, 8, random).map((a) => ({ type: 'author', key: a.key, value: a.label })),
+  ];
+}
+
+// The search for a query, with lang ('' for none) as in bookSearchUrl.
+export function recommendationUrl(query, { lang = '', limit = 30 } = {}) {
+  const value = shortText(query?.value, 100);
+  if (!value) return null;
+  const params = new URLSearchParams({ [query.type === 'author' ? 'author' : 'subject']: value, limit: String(limit), fields: BOOK_FIELDS });
+  if (BOOK_LANGUAGES.includes(lang)) params.set('lang', lang);
+  return `${OPEN_LIBRARY}/search.json?${params}`;
+}
+
+// The candidates from the searches, ranked by how well they match the
+// profile. Left out: books on the list, those turned down and, with
+// onlyLanguage, those without an edition in the language of the search. At
+// most perAuthor books by one author. Each comes with why: because (ids of
+// the books of the list it is most like), topics (subjects shared, the
+// strongest first) and sameAuthor. results: [{ query, books }], books as
+// from parseBooks.
+export function rankRecommendations(results, profile, items, dismissed = {}, { max = RECOMMENDATIONS, perAuthor = 2, onlyLanguage = false } = {}) {
+  const top = (map) => Math.max(0, ...[...map.values()].map((e) => e.weight)) || 1;
+  const maxTerm = top(profile.terms);
+  const maxAuthor = top(profile.authors);
+  const found = new Map();
+  for (const { query, books } of results) {
+    for (const book of Array.isArray(books) ? books : []) {
+      const key = urlKey(book.url);
+      if (!key || dismissed[key] > 0 || (onlyLanguage && book.otherLanguage)) continue;
+      const seen = found.get(key);
+      if (seen) {
+        seen.queries.push(query);
+        if (!seen.book.subjects && book.subjects) seen.book = book;
+      } else found.set(key, { book, queries: [query] });
+    }
+  }
+  const out = [];
+  for (const { book, queries } of found.values()) {
+    if (bookOnList(items, book)) continue;
+    let terms = subjectTerms(book.subjects);
+    if (!terms.length) terms = queries.filter((q) => q.type === 'subject').map((q) => ({ key: q.key, label: q.value }));
+    const shared = terms.map((t) => profile.terms.get(t.key)).filter(Boolean);
+    const subjectScore = shared.reduce((sum, t) => sum + Math.max(-1, t.weight / maxTerm), 0) / Math.sqrt(Math.max(terms.length, 3));
+    const author = String(book.author ?? '')
+      .split(', ')
+      .map((a) => profile.authors.get(fold(a.trim())))
+      .find(Boolean);
+    const authorScore = author ? 0.5 * Math.max(-1, Math.min(1, author.weight / maxAuthor)) : 0;
+    if (subjectScore + authorScore <= 0) continue;
+    const readers = (book.readers ?? 0) + (book.ratings?.count ?? 0);
+    const quality = book.ratings?.count >= 5 ? 0.15 * (book.ratings.average - 3.5) : 0;
+    const score = subjectScore + authorScore + 0.25 * (queries.length - 1) + 0.1 * Math.log10(1 + readers) + quality;
+    const topics = shared.filter((t) => t.weight > 0).sort(byWeight);
+    const because = [];
+    for (const [id] of [...(author?.weight > 0 ? author.books : []), ...topics.flatMap((t) => t.books)]) {
+      if (!because.includes(id)) because.push(id);
+      if (because.length >= 2) break;
+    }
+    const { otherLanguage, readers: _r, ratings: _q, ...kept } = book;
+    out.push({ book: kept, score: Math.round(score * 1000) / 1000, because, topics: topics.slice(0, 3).map((t) => t.label), sameAuthor: author?.weight > 0 });
+  }
+  out.sort((a, b) => b.score - a.score || (a.book.url < b.book.url ? -1 : 1));
+  const perName = new Map();
+  return out
+    .filter((r) => {
+      const name = fold(String(r.book.author ?? '').split(', ')[0]).trim();
+      const n = perName.get(name) ?? 0;
+      if (name && n >= perAuthor) return false;
+      perName.set(name, n + 1);
+      return true;
+    })
+    .slice(0, max);
+}
+
+// A recommended book turned down (at > 0) or taken back (at < 0); the
+// later of the two wins when copies merge.
+export function dismissBook(doc, url, now, undo = false) {
+  const key = urlKey(url);
+  if (!key) return;
+  doc.dismissed = parseDismissed({ ...doc.dismissed, [key]: undo ? -now : now });
+}
+
+export const isDismissed = (doc, url) => (doc.dismissed?.[urlKey(url)] ?? 0) > 0;
+
+function parseDismissed(raw) {
+  const entries = isObj(raw) ? Object.entries(raw).filter(([k, at]) => k && Number.isFinite(at) && at !== 0) : [];
+  entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]) || (a[0] < b[0] ? -1 : 1));
+  return Object.fromEntries(entries.slice(0, MAX_DISMISSED));
+}
+
+function mergeDismissed(a, b) {
+  const out = { ...a };
+  for (const [k, at] of Object.entries(b)) {
+    const other = out[k];
+    if (other === undefined || Math.abs(at) > Math.abs(other) || (Math.abs(at) === Math.abs(other) && at > other)) out[k] = at;
+  }
+  return parseDismissed(out);
 }
 
 // ---------- reading, checking and saving the document ----------
@@ -827,7 +1095,7 @@ export function parseDoc(raw) {
       shelves.push(shelf);
     }
   }
-  return { doczytania: DOC_VERSION, items, shelves, tombstones };
+  return { doczytania: DOC_VERSION, items, shelves, tombstones, dismissed: parseDismissed(raw.dismissed) };
 }
 
 export function loadDoc(storage) {
@@ -934,7 +1202,7 @@ export function mergeDocs(local, remote) {
     if (newer) shelvesById.set(shelf.id, shelf);
   }
   const shelves = [...shelvesById.values()].sort((x, y) => x.createdAt - y.createdAt || (x.id < y.id ? -1 : 1));
-  return { doczytania: DOC_VERSION, items, shelves, tombstones };
+  return { doczytania: DOC_VERSION, items, shelves, tombstones, dismissed: mergeDismissed(a.dismissed, b.dismissed) };
 }
 
 // JSON with sorted keys, to compare documents.

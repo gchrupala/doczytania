@@ -13,6 +13,15 @@ Adres: https://grzegorz.chrupala.me/doczytania/ (GitHub Pages; `gchrupala.github
 - **PDF-y do czytania na telefonie.** Plik PDF można udostępnić do Doczytań (Android), dodać przyciskiem z kartką u góry albo przeciągnąć na listę (komputer). Z PDF-a, także z linku do PDF-a albo do arXiv, GitHub robi tekst, który dopasowuje się do szerokości ekranu (przycisk „Czytaj”). Tekst ma nagłówki, listy i tabele, a rysunki i tabele z PDF-a są w nim jako obrazki; wzory bywają zniekształcone. To samo ze stronami, które nie mają wersji na telefon (bez znacznika `viewport`): GitHub wyciąga z nich tekst artykułu z obrazkami. Raz otwarty działa bez internetu, a aplikacja pamięta, gdzie skończyło się czytanie. Wymaga synchronizacji.
 - **Duplikaty.** Ten sam link dodany drugi raz (także z innymi parametrami śledzącymi, z `www.` albo bez) nie tworzy nowej pozycji, tylko wraca do „Do przeczytania”. Parametry śledzące (`utm_…`, `fbclid` itp.) są usuwane z adresu.
 
+## Libreria
+
+Libreria to Doczytania w innej szacie, jako domowa biblioteka: tylko książki, w kolorach mięty, beżu i złota, krojem EB Garamond. Te same dane, ta sama synchronizacja i te same półki; książka dodana w Librerii jest w Doczytaniach (rodzaj „Książka”) i odwrotnie. Adres: `https://grzegorz.chrupala.me/doczytania/libreria.html`; da się ją zainstalować jako osobną aplikację, obok Doczytań.
+
+- **Dodawanie:** tytuł albo autor w polu wyszukiwania i „Szukaj książki” (albo Enter), jak wyżej. Wklejony link zapisuje się jako książka.
+- **Polecane** (gwiazdki u góry albo pasek nad listą): książki z Open Library podobne do tych na liście. Aplikacja sprawdza w Open Library tematy Twoich książek (najwyżej 24: najwyżej ocenione, potem przeczytane i do przeczytania), składa z nich profil (5 gwiazdek waży najwięcej, 1–2 gwiazdki odsuwają podobne książki), szuka książek pod najmocniejszymi tematami i autorami i układa je według zgodności z profilem i liczby czytelników. Przy każdej widać, do czego jest podobna i jakie tematy łączą. „Chcę przeczytać” dodaje ją do przeczytania, „Przeczytana” od razu pyta o ocenę, krzyżyk ją odrzuca: nie wróci, także na innych urządzeniach. „Szukaj innych” losuje część tematów od nowa. Można zawęzić do książek wydanych w jednym z języków z ustawień.
+- **Podobne do jednej książki:** „Podobne książki” w edycji książki.
+- Do Open Library trafiają tytuły i autorzy książek z listy, a potem tematy i autorzy, dopiero po naciśnięciu przycisku. Tematy książek i ostatnie polecenia zostają na urządzeniu; odrzucone książki są w danych (`dismissed`), żeby każde urządzenie o nich wiedziało.
+
 ## Półki
 
 Półka to zapisany wybór linków: rodzaj (domyślnie książki), stan (przeczytane, do przeczytania, wszystkie) i tagi, które link musi mieć. Półki zakłada się w ustawieniach. Publiczną półkę widzi każdy, kto ma link, bez logowania, np.:
@@ -59,8 +68,10 @@ npm test    # testy logiki (Node 18+)
 | Plik | Co zawiera |
 | --- | --- |
 | `index.html`, `styles.css` | strona i wygląd (jasny i ciemny motyw) |
+| `libreria.html`, `libreria.css`, `libreria.webmanifest` | Libreria: ta sama aplikacja w innej szacie, tylko książki (`data-skin="libreria"`) |
+| `fonts/` | EB Garamond (zmienna grubość, łacina i łacina rozszerzona), licencja SIL OFL w `fonts/OFL.txt` |
 | `manifest.webmanifest` | instalacja i `share_target` (odbieranie udostępnień na Androidzie) |
-| `js/store.js` | model danych: dodawanie, adresy, rodzaje, tagi, wyszukiwanie, łączenie kopii |
+| `js/store.js` | model danych: dodawanie, adresy, rodzaje, tagi, wyszukiwanie, łączenie kopii, książki z Open Library i polecanie podobnych |
 | `js/sync.js` | synchronizacja z plikiem w repozytorium GitHub, wysyłanie PDF-ów, pobieranie tekstów i publikowanie półek |
 | `js/reader.js` | Markdown → HTML w widoku czytania (tylko to, co pisze pymupdf4llm; reszta jest escapowana) |
 | `polka.html`, `js/polka.js` | publiczna strona półki (czyta pliki z gałęzi `shelves`) |

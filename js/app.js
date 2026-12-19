@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '21';
+const VERSION = '22';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -40,6 +40,14 @@ const KIND_MANY = {
   thread: 'Wpisy',
   book: 'Książki',
 };
+// Libreria (libreria.html): the same app and data as a home library, with
+// books only, recommendations of books like them and a look of its own
+// (libreria.css).
+const SKIN = document.documentElement.dataset.skin === 'libreria' ? 'libreria' : '';
+const APP_NAME = SKIN ? 'Libreria' : 'Doczytania';
+const isBook = (i) => S.kindOf(i) === 'book';
+const listItems = () => (SKIN ? doc.items.filter(isBook) : doc.items);
+
 const SHELF_STATUS = { read: 'przeczytane', unread: 'do przeczytania', all: 'wszystkie' };
 const STATUS_TABS = [
   ['unread', 'Do przeczytania'],
@@ -57,6 +65,7 @@ const ICON = {
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   file: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></svg>',
   book: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10.5 5 8 4.5 4 4.5v13c4 0 6.5.5 8 2 1.5-1.5 4-2 8-2v-13c-4 0-6.5.5-8 2Z"/><path d="M12 6.5v13"/></svg>',
+  spark: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3.5 12.9 9l5.6 2-5.6 2L11 18.5 9.1 13l-5.6-2 5.6-2Z"/><path d="m18.5 15 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8Z"/></svg>',
 };
 
 const storage = openStorage();
@@ -73,9 +82,14 @@ delete prefs.kind;
 // for the search ('' for the edition that matches the words typed).
 prefs.bookLangs = Array.isArray(prefs.bookLangs) ? S.parseLanguages(prefs.bookLangs) : S.defaultLanguages(navigator.languages);
 if (!prefs.bookLangs.includes(prefs.bookLang)) prefs.bookLang = '';
+// The language of the recommended books ('' for any).
+if (!prefs.bookLangs.includes(prefs.recsLang)) prefs.recsLang = '';
+// The filters of the list: Libreria keeps its own (books only).
+if (SKIN) prefs.libreria = { status: 'unread', tag: '', ...(prefs.libreria && typeof prefs.libreria === 'object' ? prefs.libreria : {}), kinds: [] };
+const listPrefs = SKIN ? prefs.libreria : prefs;
 
 const ui = {
-  view: 'list', // 'list' | 'settings' | 'reader'
+  view: 'list', // 'list' | 'settings' | 'reader' | 'recs'
   query: '',
   books: null, // the search in Open Library: { query, lang, state: 'loading' | 'done' | 'error' | 'offline', results }
   editId: null,
@@ -97,6 +111,8 @@ const ui = {
   readerError: null,
   readerImages: new Map(), // figure cache key -> object URL, for the open text
   listScroll: 0,
+  recs: null, // recommendations: { seedId, lang, state: 'loading' | 'done' | 'error' | 'offline' | 'none' | 'unknown', progress, results, at }
+  recsSeed: null, // the book the recommendations are like, or null for the whole list
 };
 
 const app = document.getElementById('app');
@@ -312,10 +328,10 @@ function ago(ms, now = Date.now()) {
 function render() {
   const focus = rememberFocus();
   if (ui.view === 'reader' && !readerItem()) ui.view = 'list'; // deleted on another device
-  document.title =
-    ui.view === 'settings' ? 'Ustawienia — Doczytania' : ui.view === 'reader' ? `${S.titleOf(readerItem())} — Doczytania` : 'Doczytania';
+  const titles = { settings: `Ustawienia — ${APP_NAME}`, recs: `Polecane — ${APP_NAME}` };
+  document.title = ui.view === 'reader' ? `${S.titleOf(readerItem())} — ${APP_NAME}` : (titles[ui.view] ?? APP_NAME);
   if (ui.view === 'reader') renderReader();
-  else app.innerHTML = ui.view === 'settings' ? settingsView() : listView();
+  else app.innerHTML = ui.view === 'settings' ? settingsView() : ui.view === 'recs' ? recsView() : listView();
   renderSheet();
   renderToast();
   restoreFocus(focus);
@@ -362,14 +378,18 @@ function notices() {
 }
 
 function listView() {
+  const tool = SKIN
+    ? `<button class="icon-btn" type="button" data-action="recs" title="Polecane" aria-label="Polecane">${ICON.spark}</button>`
+    : `<button class="icon-btn" type="button" data-action="pick-pdf" title="Dodaj plik PDF" aria-label="Dodaj plik PDF">${ICON.file}</button>`;
+  const placeholder = SKIN ? 'Szukaj na półce albo książki' : 'Szukaj albo wklej link';
   return `<header class="bar">
-      <h1>Doczytania</h1>
-      <div class="bar-actions">${syncButton()}<button class="icon-btn" type="button" data-action="pick-pdf" title="Dodaj plik PDF" aria-label="Dodaj plik PDF">${ICON.file}</button><button class="icon-btn" type="button" data-action="settings" aria-label="Ustawienia" title="Ustawienia">${ICON.gear}</button></div>
+      <h1>${APP_NAME}</h1>
+      <div class="bar-actions">${syncButton()}${tool}<button class="icon-btn" type="button" data-action="settings" aria-label="Ustawienia" title="Ustawienia">${ICON.gear}</button></div>
     </header>
     ${notices()}
     <form class="search" id="search-form" role="search">
       <span class="search-icon">${ICON.search}</span>
-      <input id="q" type="search" enterkeyhint="search" placeholder="Szukaj albo wklej link" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(ui.query)}" aria-label="Szukaj albo wklej link">
+      <input id="q" type="search" enterkeyhint="search" placeholder="${placeholder}" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(ui.query)}" aria-label="${placeholder}">
       <span id="search-actions" class="search-actions">${searchActions()}</span>
     </form>
     <div id="results">${results()}</div>`;
@@ -384,39 +404,42 @@ function searchActions() {
 }
 
 function results() {
-  const all = doc.items;
+  const all = listItems();
   const counts = { unread: 0, read: 0, all: all.length };
   for (const i of all) counts[i.status] += 1;
-  const scoped = prefs.status === 'all' ? all : all.filter((i) => i.status === prefs.status);
+  const scoped = listPrefs.status === 'all' ? all : all.filter((i) => i.status === listPrefs.status);
   const kinds = S.kindCounts(scoped);
   const tags = S.tagCounts(scoped);
-  prefs.kinds = prefs.kinds.filter((k) => kinds.some(([x]) => x === k));
-  if (prefs.tag && !tags.some(([t]) => t === prefs.tag)) prefs.tag = '';
-  const items = S.filterItems(all, { query: ui.query, status: prefs.status, kinds: prefs.kinds, tag: prefs.tag });
+  listPrefs.kinds = listPrefs.kinds.filter((k) => kinds.some(([x]) => x === k));
+  if (listPrefs.tag && !tags.some(([t]) => t === listPrefs.tag)) listPrefs.tag = '';
+  const items = S.filterItems(all, { query: ui.query, status: listPrefs.status, kinds: listPrefs.kinds, tag: listPrefs.tag });
   const pasted = pastedUrl();
   const known = pasted && S.findByUrl(doc, pasted);
 
   const tabs = STATUS_TABS.map(
     ([key, label]) =>
-      `<button type="button" role="tab" aria-selected="${prefs.status === key}" data-action="status" data-status="${key}">${label} <span class="count">${counts[key]}</span></button>`,
+      `<button type="button" role="tab" aria-selected="${listPrefs.status === key}" data-action="status" data-status="${key}">${label} <span class="count">${counts[key]}</span></button>`,
   ).join('');
 
   const chip = (action, value, label, count, on) =>
     `<button type="button" class="chip${on ? ' on' : ''}" aria-pressed="${on}" data-action="${action}" data-value="${esc(value)}">${esc(label)} <span class="count">${count}</span></button>`;
-  const kindChips = kinds.length > 1 || prefs.kinds.length ? kinds.map(([k, n]) => chip('kind', k, KIND_MANY[k], n, prefs.kinds.includes(k))).join('') : '';
-  const tagChips = tags.map(([t, n]) => chip('tag', t, `#${t}`, n, prefs.tag === t)).join('');
+  const kindChips = kinds.length > 1 || listPrefs.kinds.length ? kinds.map(([k, n]) => chip('kind', k, KIND_MANY[k], n, listPrefs.kinds.includes(k))).join('') : '';
+  const tagChips = tags.map(([t, n]) => chip('tag', t, `#${t}`, n, listPrefs.tag === t)).join('');
   const filters = kindChips || tagChips ? `<div class="chips" aria-label="Filtry">${kindChips}${tagChips}</div>` : '';
 
   let body;
   if (items.length) body = `<ul class="items">${items.map(itemView).join('')}</ul>`;
   else if (!all.length) body = pasted ? '' : emptyHelp();
   else if (pasted) body = '';
-  else body = `<p class="empty">Nic tu nie pasuje${ui.query || prefs.kinds.length || prefs.tag ? '. <button type="button" class="link" data-action="clear-filters">Pokaż wszystko</button>' : '.'}</p>`;
+  else body = `<p class="empty">Nic tu nie pasuje${ui.query || listPrefs.kinds.length || listPrefs.tag ? '. <button type="button" class="link" data-action="clear-filters">Pokaż wszystko</button>' : '.'}</p>`;
 
   const addHint = pasted
-    ? `<p class="add-hint">${known ? 'Ten link już jest na liście. „Dodaj” przywróci go do przeczytania.' : 'To jest link. Naciśnij „Dodaj”, żeby go zapisać.'}</p>`
+    ? `<p class="add-hint">${known ? 'Ten link już jest na liście. „Dodaj” przywróci go do przeczytania.' : SKIN ? 'To jest link. Naciśnij „Dodaj”, żeby zapisać go jako książkę.' : 'To jest link. Naciśnij „Dodaj”, żeby go zapisać.'}</p>`
     : '';
-  return `${addHint}${booksBlock()}<div class="tabs" role="tablist">${tabs}</div>${filters}${body}`;
+  const teaser = SKIN && all.length && !ui.query
+    ? `<button type="button" class="recs-teaser" data-action="recs">${ICON.spark}<span>Polecane: książki podobne do Twoich</span></button>`
+    : '';
+  return `${addHint}${booksBlock()}${teaser}<div class="tabs" role="tablist">${tabs}</div>${filters}${body}`;
 }
 
 // ---------- books from Open Library ----------
@@ -526,10 +549,11 @@ async function searchBooks() {
 function addBook(book) {
   const res = S.addBook(doc, book, Date.now());
   if (!res) return;
+  rememberSubjects(res.item, book.subjects);
   persist();
-  if (prefs.status === 'read') prefs.status = 'unread';
-  prefs.kinds = [];
-  prefs.tag = '';
+  if (listPrefs.status === 'read') listPrefs.status = 'unread';
+  listPrefs.kinds = [];
+  listPrefs.tag = '';
   savePrefs();
   renderResults();
   toast(res.existed ? 'Ta książka już była. Jest znowu do przeczytania.' : `Zapisano „${book.title}”.`, 'Edytuj', () => openEdit(res.item.id));
@@ -552,14 +576,17 @@ function itemView(item) {
   const author = S.authorOf(item);
   // For a book the author says more than the site it came from.
   const rating = S.ratingOf(item);
-  const info = [
-    rating ? `<span class="stars" role="img" aria-label="Ocena: ${rating} z 5">${S.stars(rating)}</span>` : '',
-    esc(author),
-    kind === 'book' && author ? '' : esc(site),
-    KIND_ONE[kind],
-    minutes ? `${minutes} min` : '',
-    esc(ago(item.addedAt)),
-  ]
+  const starsHtml = rating ? `<span class="stars" role="img" aria-label="Ocena: ${rating} z 5">${S.stars(rating)}</span>` : '';
+  const info = (
+    SKIN
+      ? [
+          starsHtml,
+          esc(author),
+          esc(String(item.meta?.date ?? '').slice(0, 4)),
+          item.status === 'read' && item.readAt ? `przeczytana ${esc(dateFmt.format(item.readAt))}` : '',
+        ]
+      : [starsHtml, esc(author), kind === 'book' && author ? '' : esc(site), KIND_ONE[kind], minutes ? `${minutes} min` : '', esc(ago(item.addedAt))]
+  )
     .filter(Boolean)
     .join(' · ');
   const note = S.noteOf(item);
@@ -609,10 +636,265 @@ function textButton(item) {
 }
 
 function emptyHelp() {
+  if (SKIN) {
+    return `<div class="empty help">
+    <p><strong>Półka jest pusta.</strong></p>
+    <p>Wpisz w pole powyżej tytuł albo autora i naciśnij „Szukaj książki”. Książki z Doczytań (rodzaj „Książka”) są tu same.</p>
+  </div>`;
+  }
   return `<div class="empty help">
     <p><strong>Lista jest pusta.</strong></p>
     <p>Wklej link w pole powyżej albo udostępnij go z innej aplikacji. Sposoby dodawania na telefonie i komputerze są w <button type="button" class="link" data-action="settings">ustawieniach</button>.</p>
   </div>`;
+}
+
+// ---------- recommendations (Libreria) ----------
+//
+// Books like those on the list, from Open Library (see the recommendations
+// section of store.js). Only on request: the titles and authors of the
+// books go to Open Library when a button is pressed, then the strongest
+// subjects and authors. The subjects of the books of the list and the last
+// recommendations stay on this device.
+
+const SUBJECTS_KEY = 'doczytania:subjects';
+const RECS_KEY = 'doczytania:recs';
+const SUBJECTS_FRESH = 60 * 86400000; // looked up again after two months
+const MAX_SUBJECT_ENTRIES = 800;
+const LOOKUPS_AT_ONCE = 3;
+let recsSearch = null; // the AbortController of the recommendations under way
+
+function writeSubjects(all) {
+  const kept = Object.entries(all)
+    .filter(([, v]) => v && Number.isFinite(v.at) && Array.isArray(v.subjects))
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, MAX_SUBJECT_ENTRIES);
+  try {
+    storage?.setItem(SUBJECTS_KEY, JSON.stringify(Object.fromEntries(kept)));
+  } catch {
+    // Looked up again next time.
+  }
+}
+
+// A book added from a search in Open Library comes with its subjects.
+function rememberSubjects(item, subjects) {
+  if (!item || !Array.isArray(subjects) || !subjects.length) return;
+  writeSubjects({ ...readJson(SUBJECTS_KEY), [S.subjectKey(item)]: { at: Date.now(), subjects: subjects.slice(0, 40) } });
+}
+
+// The recommendations view; the last ones found for the same book (or the
+// whole list) and language show at once. start: look for them right away.
+function showRecs(seedId, { replace = false, start = false } = {}) {
+  if (ui.view === 'list') ui.listScroll = window.scrollY;
+  ui.view = 'recs';
+  ui.recsSeed = seedId;
+  // A search for other books than these stops.
+  if (recsSearch && ui.recs?.seedId !== seedId) {
+    recsSearch.abort();
+    recsSearch = null;
+  }
+  if (!recsSearch) {
+    const saved = readJson(RECS_KEY);
+    const same = Array.isArray(saved.results) && (saved.seedId ?? null) === seedId && (saved.lang ?? '') === prefs.recsLang;
+    ui.recs = same ? { ...saved, state: 'done' } : null;
+  }
+  if (replace || history.state?.screen === 'edit') replaceNav('recs');
+  else if (history.state?.screen !== 'recs') pushNav('recs');
+  render();
+  window.scrollTo(0, 0);
+  if (start && !ui.recs) findRecs();
+}
+
+async function getJson(url, signal, anyLanguage) {
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  signal.addEventListener('abort', stop);
+  const timer = setTimeout(stop, BOOK_TIMEOUT);
+  try {
+    // As in searchBooks: "*" leaves Open Library the edition that matches.
+    const res = await fetch(url, { signal: ctl.signal, headers: anyLanguage ? { 'Accept-Language': '*' } : {} });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', stop);
+  }
+}
+
+// run(x) for each of list, at most size at a time.
+async function inPool(list, size, run) {
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length) await run(list[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(size, list.length) }, worker));
+}
+
+async function findRecs() {
+  const seedId = ui.recsSeed;
+  const lang = prefs.recsLang;
+  recsSearch?.abort();
+  const ctl = new AbortController();
+  recsSearch = ctl;
+  const set = (patch) => {
+    if (recsSearch !== ctl) return;
+    ui.recs = { ...ui.recs, ...patch };
+    if (ui.view === 'recs') render();
+  };
+  ui.recs = { seedId, lang, state: 'loading', progress: 'Sprawdzam, o czym są Twoje książki…', results: [] };
+  render();
+  try {
+    const seeds = S.recommendationSeeds(doc.items, { seedId });
+    if (!seeds.length) return set({ state: 'none' });
+    // The subjects of the books, looked up once in a while.
+    const subjects = readJson(SUBJECTS_KEY);
+    const now = Date.now();
+    const missing = seeds.filter((i) => !(now - (subjects[S.subjectKey(i)]?.at ?? 0) < SUBJECTS_FRESH));
+    let done = 0;
+    await inPool(missing, LOOKUPS_AT_ONCE, async (item) => {
+      const url = S.subjectLookupUrl(item);
+      try {
+        const found = url ? S.parseSubjectLookup(await getJson(url, ctl.signal, true), item) : [];
+        subjects[S.subjectKey(item)] = { at: Date.now(), subjects: found.slice(0, 40) };
+      } catch (e) {
+        if (ctl.signal.aborted) throw e;
+        // Not known this time; tried again next time.
+      }
+      done += 1;
+      set({ progress: `Sprawdzam, o czym są Twoje książki… ${done} z ${missing.length}` });
+    });
+    writeSubjects(subjects);
+    if (!seeds.some((i) => S.subjectKey(i) in subjects)) throw new Error('no answers');
+    const subjectsOf = (i) => subjects[S.subjectKey(i)]?.subjects ?? null;
+    // Books like one: that book alone, its author too.
+    const profile = seedId ? S.tasteProfile(seeds, subjectsOf, () => 2) : S.tasteProfile(doc.items, subjectsOf);
+    const queries = S.recommendationQueries(profile);
+    if (!queries.length) return set({ state: 'unknown' });
+    set({ progress: 'Szukam podobnych książek…' });
+    const results = (
+      await Promise.all(
+        queries.map(async (query) => {
+          try {
+            return { query, books: S.parseBooks(await getJson(S.recommendationUrl(query, { lang }), ctl.signal, !lang), lang) };
+          } catch (e) {
+            if (ctl.signal.aborted) throw e;
+            return null;
+          }
+        }),
+      )
+    ).filter(Boolean);
+    if (!results.length) throw new Error('no answers');
+    const ranked = S.rankRecommendations(results, profile, doc.items, doc.dismissed, { onlyLanguage: Boolean(lang) });
+    const found = { seedId, lang, at: Date.now(), results: ranked };
+    try {
+      storage?.setItem(RECS_KEY, JSON.stringify(found));
+    } catch {
+      // Shown now, not kept.
+    }
+    set({ ...found, state: 'done', progress: '' });
+  } catch {
+    set({ state: navigator.onLine === false ? 'offline' : 'error', progress: '' });
+  } finally {
+    if (recsSearch === ctl) recsSearch = null;
+  }
+}
+
+function recsView() {
+  const r = ui.recs;
+  const seed = ui.recsSeed ? doc.items.find((i) => i.id === ui.recsSeed) : null;
+  const intro = seed
+    ? `<p class="recs-intro">Książki podobne do „${esc(S.titleOf(seed))}”: o tym samym i tego samego autora. <button type="button" class="link" data-action="recs-all">Polecane do całej półki</button></p>`
+    : '<p class="recs-intro">Książki podobne do Twoich: o tym samym co te, które oceniasz najwyżej, i tych samych autorów. Niska ocena odsuwa podobne książki.</p>';
+  const langs = prefs.bookLangs.length
+    ? `<div class="chips book-langs" role="group" aria-label="Język wydania"><span class="chips-label">Wydane:</span>${['', ...prefs.bookLangs]
+        .map((code) => {
+          const on = prefs.recsLang === code;
+          return `<button type="button" class="chip${on ? ' on' : ''}" aria-pressed="${on}" data-action="recs-lang" data-value="${code}">${code ? esc(langName(code)) : 'w dowolnym języku'}</button>`;
+        })
+        .join('')}</div>`
+    : '';
+  const find = (label, primary = false) => `<button class="btn${primary ? ' primary' : ''}" type="button" data-action="recs-find">${ICON.spark} ${label}</button>`;
+  let body;
+  if (!listItems().length) {
+    body = '<p class="empty">Na półce nie ma jeszcze książek. Dodaj kilka i oceń te przeczytane, a Libreria poleci podobne.</p>';
+  } else if (!r) {
+    body = `<div class="row">${find('Znajdź książki dla mnie', true)}</div>
+      <p class="field-note">Tytuły i autorzy Twoich książek trafią do Open Library dopiero po naciśnięciu przycisku.</p>`;
+  } else if (r.state === 'loading') {
+    body = `<p class="book-state" role="status">${esc(r.progress)}</p>`;
+  } else if (r.state === 'error' || r.state === 'offline') {
+    const why = r.state === 'offline' ? 'Brak połączenia z internetem.' : 'Open Library nie odpowiada.';
+    body = `<p class="book-state" role="status">${why} <button type="button" class="link" data-action="recs-find">Spróbuj jeszcze raz</button></p>`;
+  } else if (r.state === 'none') {
+    body = '<p class="book-state" role="status">Oceń albo oznacz jako przeczytane kilka książek: polecenia biorą się z nich.</p>';
+  } else if (r.state === 'unknown') {
+    body = `<p class="book-state" role="status">Open Library nie zna tematów ${seed ? 'tej książki' : 'Twoich książek'}, więc nie ma z czego polecać.</p>`;
+  } else {
+    const shown = r.results.map((rec, index) => [rec, index]).filter(([rec]) => !S.isDismissed(doc, rec.book.url));
+    body = `${shown.length ? `<ul class="items recs">${shown.map(([rec, index]) => recView(rec, index, !seed)).join('')}</ul>` : '<p class="book-state">Nic nowego tym razem.</p>'}
+      <div class="row recs-more">${find('Szukaj innych')}</div>
+      <p class="field-note">Z Open Library, ${esc(ago(r.at))}. Każde szukanie losuje część tematów, więc daje trochę inne książki.</p>`;
+  }
+  return `<header class="bar">
+      <button class="icon-btn" type="button" data-action="back" aria-label="Wróć" title="Wróć">${ICON.back}</button>
+      <h1>Polecane</h1>
+      <span class="bar-spacer"></span>
+    </header>
+    ${intro}
+    ${langs}
+    ${body}`;
+}
+
+function recView(rec, index, withBooks) {
+  const { book } = rec;
+  const onList = S.bookOnList(doc.items, book);
+  const info = [esc(book.author), book.year ?? ''].filter(Boolean).join(' · ');
+  const like = withBooks
+    ? rec.because
+        .map((id) => doc.items.find((i) => i.id === id))
+        .filter(Boolean)
+        .map((i) => `„${esc(S.titleOf(i))}”`)
+    : [];
+  const why = [
+    like.length ? `Jak ${like.join(' i ')}` : '',
+    rec.sameAuthor ? 'ten sam autor' : '',
+    rec.topics.length ? rec.topics.map(esc).join(', ') : '',
+  ].filter(Boolean);
+  const cover = book.cover && !brokenCovers.has(book.cover)
+    ? `<img class="item-cover" src="${esc(book.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    : '';
+  const actions = onList
+    ? `<p class="item-state">Jest na półce${onList.status === 'read' ? ' (przeczytana)' : ''}.</p>`
+    : `<div class="rec-actions">
+        <button type="button" class="btn small primary" data-action="rec-add">Chcę przeczytać</button>
+        <button type="button" class="btn small" data-action="rec-read">Przeczytana</button>
+        <button type="button" class="icon-btn small" data-action="rec-dismiss" aria-label="Nie dla mnie: „${esc(book.title)}”" title="Nie dla mnie">${ICON.close}</button>
+      </div>`;
+  return `<li class="item rec${cover ? ' with-cover' : ''}" data-rec="${index}">
+    ${cover}
+    <div class="item-body">
+      <a class="item-title" href="${esc(book.url)}" target="_blank" rel="noopener noreferrer">${esc(book.title)}</a>
+      ${info ? `<p class="item-info">${info}</p>` : ''}
+      ${why.length ? `<p class="rec-why">${why.join(' · ')}</p>` : ''}
+      ${actions}
+    </div>
+  </li>`;
+}
+
+// A recommended book goes on the list, to read or read (then rated at once).
+function addRecommended(index, read) {
+  const book = ui.recs?.results?.[index]?.book;
+  if (!book) return;
+  const now = Date.now();
+  const res = S.addBook(doc, book, now);
+  if (!res) return;
+  rememberSubjects(res.item, book.subjects);
+  if (read) S.updateItem(doc, res.item.id, { status: 'read' }, now);
+  persist();
+  if (read) openEdit(res.item.id, 'Przeczytana. Jak ją oceniasz?');
+  else {
+    render();
+    toast(`Zapisano „${book.title}”.`, 'Edytuj', () => openEdit(res.item.id));
+  }
 }
 
 // ---------- edit sheet ----------
@@ -640,7 +922,10 @@ function renderSheet() {
     : '';
   const meta = item.meta;
   const waitingText = S.waitingForText(item) && syncConfig;
-  const page = meta
+  // Libreria: a book from Open Library has nothing to say about its page.
+  const page = SKIN && meta && !meta.error
+    ? ''
+    : meta
     ? meta.error
       ? `<p class="field-note">Nie udało się pobrać opisu strony (${esc(meta.error)}).</p>`
       : `<p class="field-note">${item.file ? 'Opis pliku' : 'Opis strony'} pobrany ${esc(ago(meta.fetchedAt))}${meta.title && meta.title !== item.title ? `: „${esc(meta.title)}”` : ''}.</p>`
@@ -674,13 +959,16 @@ function renderSheet() {
     ${link}
     ${page}
     ${textNote}
+    ${SKIN && isBook(item) ? `<div class="row"><button type="button" class="btn small similar" data-action="recs-similar">${ICON.spark} Podobne książki</button></div>` : ''}
     <label for="f-title">Tytuł</label>
     <input id="f-title" name="title" type="text" value="${esc(item.title)}" placeholder="${esc(meta?.title || item.file?.name || S.prettyUrl(item.url))}">
     <label for="f-tags">Tagi <span class="hint">(oddzielone przecinkami)</span></label>
     <input id="f-tags" name="tags" type="text" value="${esc(item.tags.join(', '))}" autocapitalize="off" spellcheck="false">
     ${suggestions}
-    <label for="f-kind">Rodzaj</label>
-    <select id="f-kind" name="kind">${kinds}</select>
+    ${SKIN
+      ? `<input type="hidden" name="kind" value="${esc(item.kind)}">`
+      : `<label for="f-kind">Rodzaj</label>
+    <select id="f-kind" name="kind">${kinds}</select>`}
     ${ratingField(S.ratingOf(item))}
     <label for="f-note">Notatka</label>
     <textarea id="f-note" name="note" rows="3">${esc(S.noteOf(item))}</textarea>
@@ -791,13 +1079,14 @@ function settingsView() {
     ${notices()}
     ${syncSection()}
     ${shelvesSection()}
-    <section>
+    ${SKIN ? libreriaSection() : `<section>
       <h2>Dodawanie linków</h2>
       <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
       <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
       <p><strong>Książki:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki”. Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Nad wynikami wybierasz język wydania spośród języków ustawionych niżej.</p>
       <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
-    </section>
+      <p><strong>Libreria:</strong> same książki, z polecaniem podobnych, w innej szacie: <a href="libreria.html">otwórz Librerię</a>. Te same dane; można ją zainstalować jako osobną aplikację.</p>
+    </section>`}
     ${booksSection()}
     ${tags.length ? tagsSection(tags) : ''}
     <section>
@@ -808,7 +1097,16 @@ function settingsView() {
       </div>
       ${ui.importMsg ? `<p class="field-note" role="status">${esc(ui.importMsg)}</p>` : ''}
     </section>
-    <p class="version">Doczytania ${VERSION} · linków: ${doc.items.length} · <a href="https://github.com/gchrupala/doczytania" target="_blank" rel="noopener">kod</a></p>`;
+    <p class="version">${APP_NAME} ${VERSION} · ${SKIN ? `książek: ${listItems().length}` : `linków: ${doc.items.length}`} · <a href="https://github.com/gchrupala/doczytania" target="_blank" rel="noopener">kod</a></p>`;
+}
+
+function libreriaSection() {
+  return `<section>
+      <h2>Libreria</h2>
+      <p><strong>Dodawanie:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki” (albo Enter). Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Link do książki (np. z Lubimyczytać albo Goodreads) też możesz wkleić w to pole.</p>
+      <p><strong>Polecane</strong> (gwiazdki u góry): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i ich autorów. Niska ocena odsuwa podobne książki. Odrzuconą krzyżykiem książkę aplikacja więcej nie poleci, także na innych urządzeniach. Polecenia do jednej książki: „Podobne książki” w jej edycji.</p>
+      <p>Libreria to Doczytania w innej szacie: te same dane i ta sama synchronizacja, tylko książki. <a href="./">Wszystkie linki są w Doczytaniach</a>.</p>
+    </section>`;
 }
 
 // ---------- shelves ----------
@@ -1070,9 +1368,10 @@ window.addEventListener('popstate', () => {
     ui.editId = null;
     ui.editIntro = '';
   }
-  const wasReader = ui.view === 'reader';
+  const wasReader = ui.view === 'reader' || ui.view === 'recs';
   if (screen === 'list') ui.view = 'list';
   else if (screen === 'settings') ui.view = 'settings';
+  else if (screen === 'recs' && SKIN) ui.view = 'recs';
   else if (screen === 'reader' && readerItem()) ui.view = 'reader';
   render();
   if (wasReader && ui.view === 'list') window.scrollTo(0, ui.listScroll);
@@ -1100,16 +1399,16 @@ function goBack() {
 
 function addLink(input, { fromShare = false } = {}) {
   const now = Date.now();
-  const res = S.addItem(doc, input, now);
+  const res = S.addItem(doc, SKIN ? { ...input, kind: 'book' } : input, now);
   if (!res) {
     toast('To nie jest link, który da się zapisać.');
     return null;
   }
   sync.metaChecks = 0;
   persist();
-  if (prefs.status === 'read') prefs.status = 'unread';
-  prefs.kinds = [];
-  prefs.tag = '';
+  if (listPrefs.status === 'read') listPrefs.status = 'unread';
+  listPrefs.kinds = [];
+  listPrefs.tag = '';
   savePrefs();
   ui.query = '';
   if (fromShare) openEdit(res.item.id, res.existed ? 'Już było na liście' : 'Zapisano');
@@ -1470,8 +1769,8 @@ async function addPdfFiles(files) {
   sync.metaChecks = 0;
   persist();
   scheduleSync(500);
-  if (prefs.status === 'read') prefs.status = 'unread';
-  Object.assign(prefs, { kind: '', tag: '' });
+  if (listPrefs.status === 'read') listPrefs.status = 'unread';
+  Object.assign(listPrefs, { kinds: [], tag: '' });
   savePrefs();
   ui.query = '';
   if (added.length === 1) openEdit(added[0].item.id, added[0].existed ? 'Ten PDF już był na liście' : 'Zapisano PDF');
@@ -1585,17 +1884,17 @@ function onClick(e) {
       render();
       break;
     case 'status':
-      prefs.status = el.dataset.status;
+      listPrefs.status = el.dataset.status;
       savePrefs();
       render();
       break;
     case 'kind':
-      prefs.kinds = prefs.kinds.includes(value) ? prefs.kinds.filter((k) => k !== value) : [...prefs.kinds, value];
+      listPrefs.kinds = listPrefs.kinds.includes(value) ? listPrefs.kinds.filter((k) => k !== value) : [...listPrefs.kinds, value];
       savePrefs();
       render();
       break;
     case 'tag':
-      prefs.tag = prefs.tag === value ? '' : value;
+      listPrefs.tag = listPrefs.tag === value ? '' : value;
       savePrefs();
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1609,6 +1908,46 @@ function onClick(e) {
     case 'book-search':
       searchBooks();
       break;
+    case 'recs':
+      showRecs(null);
+      break;
+    case 'recs-all':
+      showRecs(null, { replace: true });
+      break;
+    case 'recs-similar': {
+      const target = ui.editId;
+      saveSheet();
+      ui.editId = null;
+      ui.editIntro = '';
+      showRecs(target, { start: true });
+      break;
+    }
+    case 'recs-find':
+      findRecs();
+      break;
+    case 'recs-lang':
+      prefs.recsLang = prefs.bookLangs.includes(value) ? value : '';
+      savePrefs();
+      if (ui.recs) findRecs();
+      else render();
+      break;
+    case 'rec-add':
+    case 'rec-read':
+      addRecommended(Number(el.closest('[data-rec]')?.dataset.rec), action === 'rec-read');
+      break;
+    case 'rec-dismiss': {
+      const book = ui.recs?.results?.[Number(el.closest('[data-rec]')?.dataset.rec)]?.book;
+      if (!book) break;
+      S.dismissBook(doc, book.url, Date.now());
+      persist();
+      render();
+      toast('Ta książka nie będzie już polecana.', 'Cofnij', () => {
+        S.dismissBook(doc, book.url, Date.now(), true);
+        persist();
+        render();
+      });
+      break;
+    }
     case 'book-lang':
       prefs.bookLang = prefs.bookLangs.includes(value) ? value : '';
       savePrefs();
@@ -1652,7 +1991,7 @@ function onClick(e) {
       persist();
       lastToggle = id;
       render();
-      if (prefs.status !== 'all') {
+      if (listPrefs.status !== 'all') {
         toast(item.status === 'read' ? 'Przeczytane.' : 'Znowu do przeczytania.', 'Cofnij', () => {
           if (lastToggle !== id) return;
           S.toggleRead(doc, id, Date.now());
@@ -1794,7 +2133,7 @@ function onClick(e) {
     case 'remove-tag': {
       if (!confirm(`Usunąć tag #${value} ze wszystkich linków?`)) break;
       S.renameTag(doc, value, '', Date.now());
-      if (prefs.tag === value) prefs.tag = '';
+      if (listPrefs.tag === value) listPrefs.tag = '';
       persist();
       render();
       break;
@@ -1846,6 +2185,7 @@ app.addEventListener('submit', (e) => {
   if (e.target.id === 'search-form') {
     const shared = S.extractShared({ text: ui.query });
     if (shared && !/\s/.test(ui.query.trim())) addLink(shared);
+    else if (SKIN && typedBookQuery()) searchBooks();
     else document.getElementById('q')?.blur();
   } else if (e.target.id === 'shelf-form') {
     saveShelf(e.target);
