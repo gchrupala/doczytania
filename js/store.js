@@ -1140,19 +1140,19 @@ export const LLM_PROVIDERS = {
   mistral: { name: 'Mistral AI', model: 'Mistral', keys: 'https://console.mistral.ai/api-keys', api: 'https://api.mistral.ai/v1' },
 };
 // Prices in dollars per million tokens, in and out. Mistral's models
-// reason before they answer, Large always (at least 'low'; left alone
-// 'high', which used up 4000 tokens before a word of the answer), Small
-// only when asked: reasoning and maxTokens as sent.
+// reason before they answer, always: reasoning and maxTokens as sent.
 export const LLM_MODELS = [
   { id: 'claude-opus-5-5', provider: 'anthropic', name: 'Claude Opus 5.5', price: [4, 20], fallbacks: true },
   { id: 'claude-sonnet-5-5', provider: 'anthropic', name: 'Claude Sonnet 5.5', price: [2, 10], fallbacks: true },
   { id: 'claude-haiku-5-5', provider: 'anthropic', name: 'Claude Haiku 5.5', price: [0.1, 0.5], fallbacks: false },
-  // Mistral by version: the "-latest" aliases are not documented for the
-  // newest ones. Both reason; "low" is the least Large 4 takes, and a model
-  // that refuses the field gets the request again without it (app.js).
-  // was: the ids kept before, on the device.
-  { id: 'mistral-large-4-0', provider: 'mistral', name: 'Mistral Large 4', price: [0.7, 2.1], reasoning: 'low', maxTokens: 16000, was: ['mistral-large-latest'] },
-  { id: 'mistral-5-flash', provider: 'mistral', name: 'Mistral 5 Flash', price: [0.21, 0.6], reasoning: 'low', maxTokens: 16000, was: ['mistral-small-latest'] },
+  // Mistral: only Flash, by version (the "-latest" aliases are not
+  // documented for the newest). It takes "low", "high" or "max"; "low" was
+  // as good as "high" in half the time, and a model that refuses the field
+  // gets the request again without it (app.js). Large 4 is gone: three times
+  // as slow (over a minute at "low"), six times the price, and it named the
+  // well-known books more than ones like the reader's. was: the ids kept
+  // before, on the device.
+  { id: 'mistral-5-flash', provider: 'mistral', name: 'Mistral 5 Flash', price: [0.21, 0.6], reasoning: 'low', maxTokens: 16000, was: ['mistral-small-latest', 'mistral-large-latest', 'mistral-large-4-0'] },
 ];
 export const llmModels = (provider) => LLM_MODELS.filter((m) => m.provider === provider);
 export const llmModel = (id) => LLM_MODELS.find((m) => m.id === id) ?? LLM_MODELS[0];

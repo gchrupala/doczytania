@@ -979,11 +979,13 @@ test('the provider, key and model for the language model: a key as pasted, a mod
   // Kept before Mistral came: Anthropic.
   assert.deepEqual(S.parseLlmConfig({ key: ` ${KEY} `, model: 'gpt' }), { provider: 'anthropic', key: KEY, model: 'claude-opus-5-5' });
   assert.deepEqual(S.parseLlmConfig({ key: KEY, model: 'claude-haiku-5-5' }), { provider: 'anthropic', key: KEY, model: 'claude-haiku-5-5' });
-  assert.deepEqual(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY }), { provider: 'mistral', key: MISTRAL_KEY, model: 'mistral-large-4-0' });
-  assert.deepEqual(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY, model: 'claude-opus-5-5' }).model, 'mistral-large-4-0');
-  // Models chosen before, by their aliases: the versions now.
-  assert.equal(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY, model: 'mistral-large-latest' }).model, 'mistral-large-4-0');
-  assert.equal(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY, model: 'mistral-small-latest' }).model, 'mistral-5-flash');
+  assert.deepEqual(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY }), { provider: 'mistral', key: MISTRAL_KEY, model: 'mistral-5-flash' });
+  assert.deepEqual(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY, model: 'claude-opus-5-5' }).model, 'mistral-5-flash');
+  assert.deepEqual(S.llmModels('mistral').map((m) => m.id), ['mistral-5-flash']);
+  // Models chosen before, by their aliases or gone: Flash.
+  for (const model of ['mistral-large-latest', 'mistral-small-latest', 'mistral-large-4-0']) {
+    assert.equal(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY, model }).model, 'mistral-5-flash');
+  }
   assert.equal(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY, model: 'mistral-5-flash' }).model, 'mistral-5-flash');
   assert.equal(S.parseLlmConfig({ provider: 'toString', key: KEY }).provider, 'anthropic');
 });
@@ -994,8 +996,8 @@ test('a key is checked by listing the models; the model chosen must be among the
   assert.equal(anthropic.url, 'https://api.anthropic.com/v1/models?limit=1');
   assert.equal(anthropic.headers['x-api-key'], KEY);
   assert.equal('anthropic-beta' in anthropic.headers, false);
-  const list = { object: 'list', data: [{ id: 'mistral-large-2604', aliases: ['mistral-large-4-0', 'mistral-large'] }, { id: 'mistral-5-flash' }] };
-  assert.equal(S.llmHasModel(list, 'mistral-large-4-0'), true);
+  const list = { object: 'list', data: [{ id: 'mistral-large-4-0', aliases: ['mistral-large-4', 'mistral-large-latest'] }, { id: 'mistral-5-0-flash', aliases: ['mistral-5-flash'] }] };
+  assert.equal(S.llmHasModel(list, 'mistral-large-latest'), true);
   assert.equal(S.llmHasModel(list, 'mistral-5-flash'), true);
   assert.equal(S.llmHasModel(list, 'mistral-tiny-latest'), false);
   assert.equal(S.llmHasModel({ data: [{ id: 'claude-opus-5-5' }] }, 'claude-haiku-5-5'), true);
@@ -1053,22 +1055,18 @@ test('the request: numbered books, structured answer; Anthropic with fallbacks w
   assert.doesNotMatch(haiku.body.messages[0].content, /published in|recommended before/);
   assert.match(S.llmRequest([five], { seed: true }).body.messages[0].content, /books like this one/);
   // Mistral: chat completions, the key as a bearer token, the same prompt.
-  const mistral = S.llmRequest(books, { model: 'mistral-large-4-0', key: MISTRAL_KEY, lang: 'pl' });
+  const mistral = S.llmRequest(books, { model: 'mistral-5-flash', key: MISTRAL_KEY, lang: 'pl' });
   assert.equal(mistral.url, 'https://api.mistral.ai/v1/chat/completions');
   assert.deepEqual(mistral.headers, { authorization: `Bearer ${MISTRAL_KEY}`, 'content-type': 'application/json' });
-  assert.equal(mistral.body.model, 'mistral-large-4-0');
+  assert.equal(mistral.body.model, 'mistral-5-flash');
   assert.equal(mistral.body.response_format.type, 'json_schema');
   assert.equal(mistral.body.response_format.json_schema.strict, true);
   assert.deepEqual(mistral.body.response_format.json_schema.schema, body.output_config.format.schema);
   assert.equal(mistral.body.messages[0].content, S.llmRequest(books, { model: 'claude-opus-5-5', lang: 'pl' }).body.messages[0].content);
   assert.equal('fallbacks' in mistral.body || 'output_config' in mistral.body, false);
-  // Both reason, as little as they can, with room for it.
+  // It reasons, as little as it can, with room for it.
   assert.equal(mistral.body.max_tokens, 16000);
   assert.equal(mistral.body.reasoning_effort, 'low');
-  const flash = S.llmRequest(books, { model: 'mistral-5-flash', key: MISTRAL_KEY });
-  assert.equal(flash.body.model, 'mistral-5-flash');
-  assert.equal(flash.body.reasoning_effort, 'low');
-  assert.equal(flash.body.max_tokens, 16000);
   assert.equal('reasoning_effort' in body, false);
   // The book most like it: one number, which cannot go on and on.
   assert.deepEqual(body.output_config.format.schema.properties.books.items.properties.like, { type: 'integer' });
@@ -1111,24 +1109,24 @@ test('the answer: books with the books of the list they are like, or what went w
   // Mistral: the JSON as the message's content; the version for the alias.
   const mistral = (content, finish = 'stop') => ({
     object: 'chat.completion',
-    model: 'mistral-large-2512',
+    model: 'mistral-5-0-flash',
     usage: { prompt_tokens: 1000, completion_tokens: 2000, total_tokens: 3000 },
     choices: [{ index: 0, finish_reason: finish, message: { role: 'assistant', content } }],
   });
-  const m = S.parseLlmAnswer(mistral(JSON.stringify({ books: BOOKS })), books, 'mistral-large-4-0');
+  const m = S.parseLlmAnswer(mistral(JSON.stringify({ books: BOOKS })), books, 'mistral-5-flash');
   assert.deepEqual(m.recs, RECS);
-  assert.equal(m.model, 'mistral-large-4-0');
-  assert.equal(m.cost, (1000 * 0.7 + 2000 * 2.1) / 1e6);
+  assert.equal(m.model, 'mistral-5-flash');
+  assert.equal(m.cost, (1000 * 0.21 + 2000 * 0.6) / 1e6);
   assert.deepEqual(S.parseLlmAnswer(mistral([{ type: 'text', text: JSON.stringify({ books: BOOKS }) }]), books, 'mistral-5-flash').recs, RECS);
-  // Reasoning first (as Mistral Large answers), then the answer.
+  // Reasoning first (as Mistral's models answer), then the answer.
   const thinking = { type: 'thinking', thinking: [{ type: 'text', text: 'The user wants 12 book recommendations… {"books": [' }] };
-  assert.deepEqual(S.parseLlmAnswer(mistral([thinking, { type: 'text', text: JSON.stringify({ books: BOOKS }) }]), books, 'mistral-large-4-0').recs, RECS);
+  assert.deepEqual(S.parseLlmAnswer(mistral([thinking, { type: 'text', text: JSON.stringify({ books: BOOKS }) }]), books, 'mistral-5-flash').recs, RECS);
   // All of it spent on reasoning (as it came, with 4000 tokens): too long.
-  assert.deepEqual(S.parseLlmAnswer(mistral([thinking], 'length'), books, 'mistral-large-4-0'), { error: 'long' });
+  assert.deepEqual(S.parseLlmAnswer(mistral([thinking], 'length'), books, 'mistral-5-flash'), { error: 'long' });
   assert.deepEqual(S.parseLlmAnswer(mistral('{"books": [{"tit', 'length'), books), { error: 'long' });
   // Cut short (a model can go on writing to the limit): its whole books.
   const cutShort = `{"books":[${JSON.stringify({ title: 'Strach } ]', author: 'Jan Tomasz Gross', why: 'Ten sam "autor".', like: 1 })},{"title":"Fiasko","author":"Stanisław Lem","why":"x","like":[1,2,3,4,5,6,7`;
-  const cut = S.parseLlmAnswer(mistral(cutShort, 'length'), books, 'mistral-large-4-0');
+  const cut = S.parseLlmAnswer(mistral(cutShort, 'length'), books, 'mistral-5-flash');
   assert.equal(cut.cut, true);
   assert.deepEqual(cut.recs, [{ title: 'Strach } ]', author: 'Jan Tomasz Gross', why: 'Ten sam "autor".', because: [a.id] }]);
   assert.equal(m.cut, false);
@@ -1190,11 +1188,11 @@ test('a recommended book is looked up in Open Library and must be the same book'
 test('what is kept of a request to the language model: never its headers, which carry the key', () => {
   const doc = S.emptyDoc();
   const books = [book(doc, 1, { read: true, rating: 5, title: 'Solaris' })];
-  const request = S.llmRequest(books, { model: 'mistral-large-4-0', key: MISTRAL_KEY });
+  const request = S.llmRequest(books, { model: 'mistral-5-flash', key: MISTRAL_KEY });
   const entry = S.llmLogEntry({
     at: Date.UTC(2026, 11, 19, 17, 31, 20, 754),
     app: '35',
-    model: 'mistral-large-4-0',
+    model: 'mistral-5-flash',
     request,
     answer: { choices: [] },
     took: [12000, 3000],
@@ -1203,7 +1201,7 @@ test('what is kept of a request to the language model: never its headers, which 
   assert.equal(entry.at, '2026-12-19T17:31:20.754Z');
   assert.equal(entry.provider, 'mistral');
   assert.deepEqual(Object.keys(entry.request), ['url', 'body']);
-  assert.equal(entry.request.body.model, 'mistral-large-4-0');
+  assert.equal(entry.request.body.model, 'mistral-5-flash');
   assert.equal(JSON.stringify(entry).includes(MISTRAL_KEY), false);
   assert.equal(entry.error, null);
 });

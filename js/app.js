@@ -1546,8 +1546,6 @@ function settingsView() {
 const LLM_NOTES = {
   'claude-opus-5-5': ' (najlepszy)',
   'claude-haiku-5-5': ' (najtańszy)',
-  'mistral-large-4-0': ' (największy, wolny)',
-  'mistral-5-flash': ' (najnowszy, tańszy)',
 };
 const LLM_PROVIDER_ORDER = ['mistral', 'anthropic'];
 function llmSection() {
