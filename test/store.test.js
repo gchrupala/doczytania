@@ -1052,7 +1052,13 @@ test('the request: numbered books, structured answer; Anthropic with fallbacks w
   assert.deepEqual(mistral.body.response_format.json_schema.schema, body.output_config.format.schema);
   assert.equal(mistral.body.messages[0].content, S.llmRequest(books, { model: 'claude-opus-5-5', lang: 'pl' }).body.messages[0].content);
   assert.equal('fallbacks' in mistral.body || 'output_config' in mistral.body, false);
-  assert.equal(mistral.body.max_tokens, 4000);
+  // Large reasons always, as little as it can; Small not at all.
+  assert.equal(mistral.body.max_tokens, 16000);
+  assert.equal(mistral.body.reasoning_effort, 'low');
+  const small = S.llmRequest(books, { model: 'mistral-small-latest', key: MISTRAL_KEY });
+  assert.equal(small.body.reasoning_effort, 'none');
+  assert.equal(small.body.max_tokens, 4000);
+  assert.equal('reasoning_effort' in body, false);
   // The book most like it: one number, which cannot go on and on.
   assert.deepEqual(body.output_config.format.schema.properties.books.items.properties.like, { type: 'integer' });
 });
@@ -1103,6 +1109,11 @@ test('the answer: books with the books of the list they are like, or what went w
   assert.equal(m.model, 'mistral-large-latest');
   assert.equal(m.cost, (1000 * 0.7 + 2000 * 2.1) / 1e6);
   assert.deepEqual(S.parseLlmAnswer(mistral([{ type: 'text', text: JSON.stringify({ books: BOOKS }) }]), books, 'mistral-small-latest').recs, RECS);
+  // Reasoning first (as Mistral Large answers), then the answer.
+  const thinking = { type: 'thinking', thinking: [{ type: 'text', text: 'The user wants 12 book recommendations… {"books": [' }] };
+  assert.deepEqual(S.parseLlmAnswer(mistral([thinking, { type: 'text', text: JSON.stringify({ books: BOOKS }) }]), books, 'mistral-large-latest').recs, RECS);
+  // All of it spent on reasoning (as it came, with 4000 tokens): too long.
+  assert.deepEqual(S.parseLlmAnswer(mistral([thinking], 'length'), books, 'mistral-large-latest'), { error: 'long' });
   assert.deepEqual(S.parseLlmAnswer(mistral('{"books": [{"tit', 'length'), books), { error: 'long' });
   // Cut short (a model can go on writing to the limit): its whole books.
   const cutShort = `{"books":[${JSON.stringify({ title: 'Strach } ]', author: 'Jan Tomasz Gross', why: 'Ten sam "autor".', like: 1 })},{"title":"Fiasko","author":"Stanisław Lem","why":"x","like":[1,2,3,4,5,6,7`;

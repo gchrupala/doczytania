@@ -19,7 +19,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '36';
+const VERSION = '37';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -1033,7 +1033,16 @@ async function llmRecs({ seedId, lang, signal, set, before }) {
   const log = { at: started, app: VERSION, model: llm.model, lang, seed: Boolean(seedId), request };
   let json;
   try {
-    json = await llmFetch(request.url, { method: 'POST', headers: request.headers, body: request.body, signal });
+    try {
+      json = await llmFetch(request.url, { method: 'POST', headers: request.headers, body: request.body, signal });
+    } catch (e) {
+      // A model that takes no reasoning_effort: once more without it.
+      if (e.kind !== 'bad' || !('reasoning_effort' in request.body)) throw e;
+      const { reasoning_effort: _, ...body } = request.body;
+      request.body = body;
+      log.retried = { status: e.status ?? null, answer: e.answer ?? null };
+      json = await llmFetch(request.url, { method: 'POST', headers: request.headers, body, signal });
+    }
   } catch (e) {
     if (!signal.aborted) keepLlmLog({ ...log, answer: e.answer ?? null, error: { kind: e.kind ?? 'net', status: e.status ?? null }, took: [Date.now() - started, 0] });
     throw e;
@@ -1517,8 +1526,8 @@ function settingsView() {
 const LLM_NOTES = {
   'claude-opus-5-5': ' (najlepszy)',
   'claude-haiku-5-5': ' (najtańszy)',
-  'mistral-large-latest': ' (lepszy)',
-  'mistral-small-latest': ' (tańszy)',
+  'mistral-large-latest': ' (lepszy, wolniejszy)',
+  'mistral-small-latest': ' (szybki, tańszy)',
 };
 const LLM_PROVIDER_ORDER = ['mistral', 'anthropic'];
 function llmSection() {

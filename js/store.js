@@ -1138,13 +1138,16 @@ export const LLM_PROVIDERS = {
   anthropic: { name: 'Anthropic', model: 'Claude', keys: 'https://platform.claude.com/settings/keys', api: 'https://api.anthropic.com/v1' },
   mistral: { name: 'Mistral AI', model: 'Mistral', keys: 'https://console.mistral.ai/api-keys', api: 'https://api.mistral.ai/v1' },
 };
-// Prices in dollars per million tokens, in and out.
+// Prices in dollars per million tokens, in and out. Mistral's models
+// reason before they answer, Large always (at least 'low'; left alone
+// 'high', which used up 4000 tokens before a word of the answer), Small
+// only when asked: reasoning and maxTokens as sent.
 export const LLM_MODELS = [
   { id: 'claude-opus-5-5', provider: 'anthropic', name: 'Claude Opus 5.5', price: [4, 20], fallbacks: true },
   { id: 'claude-sonnet-5-5', provider: 'anthropic', name: 'Claude Sonnet 5.5', price: [2, 10], fallbacks: true },
   { id: 'claude-haiku-5-5', provider: 'anthropic', name: 'Claude Haiku 5.5', price: [0.1, 0.5], fallbacks: false },
-  { id: 'mistral-large-latest', provider: 'mistral', name: 'Mistral Large', price: [0.7, 2.1] },
-  { id: 'mistral-small-latest', provider: 'mistral', name: 'Mistral Small', price: [0.15, 0.6] },
+  { id: 'mistral-large-latest', provider: 'mistral', name: 'Mistral Large', price: [0.7, 2.1], reasoning: 'low', maxTokens: 16000 },
+  { id: 'mistral-small-latest', provider: 'mistral', name: 'Mistral Small', price: [0.15, 0.6], reasoning: 'none', maxTokens: 4000 },
 ];
 export const llmModels = (provider) => LLM_MODELS.filter((m) => m.provider === provider);
 export const llmModel = (id) => LLM_MODELS.find((m) => m.id === id) ?? LLM_MODELS[0];
@@ -1281,7 +1284,8 @@ export function llmRequest(books, { model, key = '', ...options } = {}) {
       headers,
       body: {
         model: m.id,
-        max_tokens: 4000,
+        max_tokens: m.maxTokens,
+        reasoning_effort: m.reasoning,
         response_format: { type: 'json_schema', json_schema: { name: 'books', schema: LLM_SCHEMA, strict: true } },
         messages: [{ role: 'user', content }],
       },
@@ -1420,7 +1424,9 @@ export function parseLlmAnswer(json, books, asked = '') {
 // error, how long the model and the lookups took (ms) and what became of
 // each book named ({ title, author, outcome: 'shown', 'onList', 'unknown'
 // or 'failed', found: the book in Open Library }).
-export function llmLogEntry({ at, app = '', model, lang = '', seed = false, request, answer = null, error = null, took = null, books = [] }) {
+// retried: the refusal of a first request with reasoning_effort, when the
+// request went again without it.
+export function llmLogEntry({ at, app = '', model, lang = '', seed = false, request, answer = null, error = null, took = null, books = [], retried = null }) {
   const m = llmModel(model);
   return {
     doczytaniaLlm: 1,
@@ -1435,6 +1441,7 @@ export function llmLogEntry({ at, app = '', model, lang = '', seed = false, requ
     error,
     took,
     books,
+    retried,
   };
 }
 
