@@ -595,6 +595,7 @@ dialog::backdrop {
 }
 
 .edit input[type='text'],
+.edit input[type='password'],
 .edit input[type='url'],
 .edit input[type='date'],
 .edit select,
@@ -1102,7 +1103,8 @@ body.dropping main {
 
 /* ---------- languages of book editions ---------- */
 
-.book-langs {
+.book-langs,
+.recs-source {
   flex-wrap: wrap;
   align-items: center;
   padding: 2px 0 8px;
@@ -1226,6 +1228,19 @@ body.dropping main {
   color: var(--muted);
   font-size: 0.88rem;
   font-style: italic;
+}
+
+.rec-note {
+  margin: 4px 0 0;
+  font-size: 0.9rem;
+}
+
+.llm-edit {
+  padding: 0 0 8px;
+}
+
+.llm-edit p {
+  margin: 4px 0 0;
 }
 
 .rec-actions {

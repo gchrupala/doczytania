@@ -1124,6 +1124,226 @@ function mergeDismissed(a, b) {
   return parseDismissed(out);
 }
 
+// ---------- recommendations by a language model ----------
+//
+// Claude (Anthropic) picks books for the list, with the reader's own API
+// key; each book it names is then looked up in Open Library, so only real
+// books with a page show, and as editions in the chosen language. The key
+// stays on the device (app.js); a request tells only the titles, authors,
+// states and ratings of the books chosen, without notes and without books
+// tagged PRIVATE_TAG (one book asked for by name goes all the same).
+
+export const LLM_MODELS = [
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', price: [4, 20], fallbacks: true },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', price: [2, 10], fallbacks: true },
+  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', price: [0.1, 0.5], fallbacks: false },
+];
+export const llmModel = (id) => LLM_MODELS.find((m) => m.id === id) ?? LLM_MODELS[0];
+export const LLM_API = 'https://api.anthropic.com/v1';
+const LLM_API_VERSION = '2026-10-21';
+const LLM_BOOKS = 150; // at most, in a request
+const LLM_RECS = 15; // asked for
+const LLM_EXCLUDED = 40; // titles recommended before, at most
+
+// The key and model kept on the device, or null without a key.
+export function parseLlmConfig(raw) {
+  const key = isObj(raw) && typeof raw.key === 'string' ? raw.key.trim() : '';
+  if (!llmKeyLooksRight(key)) return null;
+  return { key, model: llmModel(raw.model).id };
+}
+// A key as pasted: one word of at least 20 letters, digits, "-" and "_".
+export const llmKeyLooksRight = (key) => /^[\w-]{20,300}$/.test(String(key ?? '').trim());
+
+// The headers of a request, without the key.
+export function llmHeaders(model) {
+  const headers = {
+    'anthropic-version': LLM_API_VERSION,
+    // The API answers pages in a browser only with this header.
+    'anthropic-dangerous-direct-browser-access': 'true',
+  };
+  if (llmModel(model).fallbacks) headers['anthropic-beta'] = 'server-side-fallback-2026-07-01';
+  return headers;
+}
+
+// The books a request tells about: of the books given, those not tagged
+// PRIVATE_TAG, rated first (the best first), then read, then to read, the
+// latest first among the same; at most max. With seedId only that book.
+export function llmBooks(items, { seedId = null, max = LLM_BOOKS } = {}) {
+  const books = items.filter((i) => kindOf(i) === 'book' && titleOf(i));
+  if (seedId) return books.filter((i) => i.id === seedId);
+  const rank = (i) => (ratingOf(i) ? 10 + ratingOf(i) : i.status === 'read' ? 1 : 0);
+  const when = (i) => i.readAt ?? i.addedAt;
+  return books
+    .filter((i) => !i.tags.includes(PRIVATE_TAG))
+    .sort((a, b) => rank(b) - rank(a) || when(b) - when(a) || (a.id < b.id ? -1 : 1))
+    .slice(0, max);
+}
+
+const LLM_SCHEMA = {
+  type: 'object',
+  properties: {
+    books: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          author: { type: 'string' },
+          why: { type: 'string' },
+          like: { type: 'array', items: { type: 'integer' } },
+        },
+        required: ['title', 'author', 'why', 'like'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['books'],
+  additionalProperties: false,
+};
+
+const languageName = (code) => {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) || code;
+  } catch {
+    return code;
+  }
+};
+
+// The request for books like `books` (as from llmBooks, numbered from 1 in
+// the prompt): { headers, body }, the key to be added. seed: the books are
+// the one book asked for. lang: only books published in that language.
+// exclude: titles recommended before, not to be repeated.
+export function llmRequest(books, { model, lang = '', seed = false, exclude = [], count = LLM_RECS } = {}) {
+  const m = llmModel(model);
+  const lines = books.map((b, n) => {
+    const author = shortText(b.meta?.author, 150);
+    const r = ratingOf(b);
+    const state = [b.status === 'read' ? 'read' : 'to read', r ? `rated ${r}/5` : ''].filter(Boolean).join(', ');
+    return `${n + 1}. ${shortText(titleOf(b), 200)}${author ? ` — ${author}` : ''} | ${state}`;
+  });
+  const before = [...new Set(exclude.map((t) => shortText(t, 200)).filter(Boolean))].slice(0, LLM_EXCLUDED);
+  const rules = [
+    'Only books you are sure exist, under their original title and their author as usually written, so that they can be found in a library catalogue.',
+    'At most two books by one author, and none already on the list. Mix well-known books with less-known ones.',
+    'Several people may share the list, for instance a parent and a child: books for children only as like the children\'s books of the list, books for adults as like the books for adults.',
+  ];
+  if (MARC[lang]) rules.push(`Only books published in ${languageName(lang)}, written in it or translated.`);
+  if (before.length) rules.push(`Not these, recommended before: ${before.map((t) => `"${t}"`).join('; ')}.`);
+  const prompt = [
+    seed
+      ? 'A reader asks for books like this one from their reading list:'
+      : 'Below are books from a reader\'s list, one per line: number, title — author | whether read, and their rating from 1 to 5 (1–2: they did not like it).',
+    '',
+    ...lines,
+    '',
+    `Recommend ${count} books ${seed ? 'like it' : 'this reader is likely to enjoy'}.`,
+    ...rules.map((r) => `- ${r}`),
+    '',
+    'For each book give: title; author; why: one sentence in Polish, at most 25 words, on what links it to the reader\'s books (do not repeat its title); like: the numbers of the 1 to 3 books of the list it is most like.',
+  ].join('\n');
+  const body = {
+    model: m.id,
+    max_tokens: 16000,
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: LLM_SCHEMA } },
+    messages: [{ role: 'user', content: prompt }],
+  };
+  // Declined by the model's safeguards, the request runs again on another.
+  if (m.fallbacks) body.fallbacks = 'default';
+  return { headers: { ...llmHeaders(m.id), 'content-type': 'application/json' }, body };
+}
+
+// What a request cost, in dollars, from the answer; null for a model of
+// unknown price.
+export function llmCost(json) {
+  const m = LLM_MODELS.find((x) => x.id === json?.model);
+  const u = json?.usage;
+  if (!m || !isObj(u)) return null;
+  const n = (k) => (Number.isFinite(u[k]) && u[k] > 0 ? u[k] : 0);
+  return (n('input_tokens') * m.price[0] + n('output_tokens') * m.price[1]) / 1e6;
+}
+
+// The books of an answer to llmRequest: { recs: [{ title, author, why,
+// because }], model, cost }, because the ids of the books of the list it is
+// most like; or { error } ('refusal', 'long', 'format').
+export function parseLlmAnswer(json, books) {
+  if (!isObj(json)) return { error: 'format' };
+  if (json.stop_reason === 'refusal') return { error: 'refusal' };
+  const text = Array.isArray(json.content)
+    ? json.content
+        .filter((b) => isObj(b) && b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text)
+        .join('')
+    : '';
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { error: json.stop_reason === 'max_tokens' ? 'long' : 'format' };
+  }
+  if (!isObj(data) || !Array.isArray(data.books)) return { error: 'format' };
+  const recs = [];
+  const seen = new Set();
+  for (const x of data.books) {
+    const title = isObj(x) ? shortText(x.title, 200) : '';
+    const key = mainTitle(title);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const like = Array.isArray(x.like) ? x.like.filter((n) => Number.isInteger(n) && n >= 1 && n <= books.length) : [];
+    recs.push({
+      title,
+      author: shortText(x.author, 150),
+      why: shortText(x.why, 300),
+      because: [...new Set(like.map((n) => books[n - 1].id))].slice(0, 3),
+    });
+  }
+  return { recs: recs.slice(0, RECOMMENDATIONS), model: shortText(json.model, 100), cost: llmCost(json) };
+}
+
+// What went wrong with a request, from its status and answer: 'key',
+// 'access', 'credit', 'limit', 'busy' or 'bad'.
+export function llmErrorKind(status, json) {
+  const message = String(json?.error?.message ?? '');
+  if (status === 401) return 'key';
+  if (status === 403) return 'access';
+  if (/credit balance|billing/i.test(message)) return 'credit';
+  if (status === 429) return 'limit';
+  if (status === 529 || status >= 500) return 'busy';
+  return 'bad';
+}
+
+// The search that finds a recommended book in Open Library: its title and
+// first author, with lang only works with an edition in that language.
+export function bookLookupUrl({ title, author } = {}, { lang = '' } = {}) {
+  const q = [titleText(title), String(author ?? '').split(/\s*[,;&]\s*/)[0].trim()].filter(Boolean).join(' ').slice(0, 200);
+  if (q.length < 2) return null;
+  const params = new URLSearchParams({ q, limit: '5', fields: BOOK_FIELDS });
+  if (BOOK_LANGUAGES.includes(lang)) {
+    params.set('lang', lang);
+    params.set('language', MARC[lang]);
+  }
+  return `${OPEN_LIBRARY}/search.json?${params}`;
+}
+
+// The book of a search (as from parseBooks) that is the one recommended:
+// the same title (without subtitles, of the edition or of the work) by an
+// author of the same surname; or, by that author, a title that contains the
+// other. Null when none.
+export function matchBook(books, { title, author } = {}) {
+  const asked = { id: '', url: '', kind: 'book', title: String(title ?? ''), tags: [], meta: { author: String(author ?? '') } };
+  const same = books.find((b) => bookOnList([asked], b));
+  if (same) return same;
+  const t = mainTitle(title);
+  const a = fold(String(author ?? ''));
+  if (t.length < 4 || !a) return null;
+  return (
+    books.find((b) => {
+      const surname = fold(String(b.author ?? '').split(',')[0]).trim().split(/\s+/).pop();
+      if (!surname || !a.includes(surname)) return false;
+      return [b.title, b.workTitle].filter(Boolean).map(mainTitle).some((x) => x.length >= 4 && (x.includes(t) || t.includes(x)));
+    }) ?? null
+  );
+}
+
 // ---------- reading, checking and saving the document ----------
 
 const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);

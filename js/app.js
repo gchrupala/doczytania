@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '31';
+const VERSION = '32';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -86,6 +86,8 @@ prefs.bookLangs = Array.isArray(prefs.bookLangs) ? S.parseLanguages(prefs.bookLa
 if (!prefs.bookLangs.includes(prefs.bookLang)) prefs.bookLang = '';
 // The language of the recommended books ('' for any).
 if (!prefs.bookLangs.includes(prefs.recsLang)) prefs.recsLang = '';
+// Who finds recommendations: Open Library ('') or the language model ('llm').
+prefs.recsSource = prefs.recsSource === 'llm' ? 'llm' : '';
 // Which books recommendations come from (S.recommendationBooks).
 {
   const f = prefs.recsFrom ?? {};
@@ -684,7 +686,8 @@ function emptyHelp() {
 // section of store.js). Only on request: the titles and authors of the
 // books go to Open Library when a button is pressed, then the strongest
 // subjects and authors. The subjects of the books of the list and the last
-// recommendations stay on this device.
+// recommendations stay on this device. With the reader's own Anthropic key
+// the language model can pick the books instead (llmRecs).
 
 const SUBJECTS_KEY = 'doczytania:subjects';
 const RECS_KEY = 'doczytania:recs';
@@ -692,6 +695,108 @@ const SUBJECTS_FRESH = 60 * 86400000; // looked up again after two months
 const MAX_SUBJECT_ENTRIES = 800;
 const LOOKUPS_AT_ONCE = 3;
 let recsSearch = null; // the AbortController of the recommendations under way
+
+// The language model (S.llmRequest): the reader's own Anthropic key and the
+// model, on this device only, under a key of their own, like the GitHub
+// token: never in the data, a backup or a sync.
+const LLM_KEY = 'doczytania:llm';
+const LLM_TIMEOUT = 180000;
+let llm = S.parseLlmConfig(readJson(LLM_KEY));
+
+function saveLlm() {
+  try {
+    if (llm) storage?.setItem(LLM_KEY, JSON.stringify(llm));
+    else storage?.removeItem(LLM_KEY);
+  } catch {
+    // Without storage the key lasts until the page closes.
+  }
+}
+
+// Who finds the recommendations now: the language model when chosen and
+// set up, else Open Library ('').
+const recsSource = () => (llm && prefs.recsSource === 'llm' ? 'llm' : '');
+const LLM_ERRORS = {
+  key: 'Anthropic nie przyjmuje klucza API. Sprawdź go w ustawieniach.',
+  access: 'Ten klucz API nie ma dostępu do wybranego modelu.',
+  credit: 'Na koncie Anthropic skończyły się środki.',
+  limit: 'Limit zapytań do Anthropic. Spróbuj za chwilę.',
+  busy: 'Anthropic jest przeciążony. Spróbuj za chwilę.',
+  net: 'Anthropic nie odpowiada.',
+  refusal: 'Claude nie chciał odpowiedzieć.',
+  long: 'Odpowiedź Claude’a się nie zmieściła.',
+  format: 'Claude odpowiedział w nieoczekiwanej postaci.',
+  bad: 'Anthropic nie przyjął zapytania.',
+};
+const llmModelName = (id) => S.LLM_MODELS.find((m) => m.id === id)?.name ?? id;
+const usd = (x) => `${x < 0.01 ? 'mniej niż 0,01' : x.toFixed(2).replace('.', ',')} $`;
+
+// A request to the Anthropic API with the key; errors carry kind (as from
+// S.llmErrorKind, or 'net' without an answer) and the API's message.
+async function anthropic(path, { method = 'GET', headers = {}, body, signal, key = llm?.key } = {}) {
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  signal?.addEventListener('abort', stop);
+  const timer = setTimeout(stop, LLM_TIMEOUT);
+  try {
+    let res;
+    try {
+      res = await fetch(`${S.LLM_API}/${path}`, {
+        method,
+        signal: ctl.signal,
+        headers: { ...headers, 'x-api-key': key },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw Object.assign(new Error('no answer'), { kind: 'net' });
+    }
+    let json = null;
+    try {
+      json = await res.json();
+    } catch {
+      // Not JSON: the status tells.
+    }
+    if (!res.ok) {
+      throw Object.assign(new Error(`HTTP ${res.status}`), { kind: S.llmErrorKind(res.status, json), detail: String(json?.error?.message ?? '').slice(0, 200) });
+    }
+    return json;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+  }
+}
+
+// The key is checked (listing the models costs nothing) before it is kept.
+async function saveLlmKey(keyInput, model) {
+  const key = String(keyInput ?? '').trim();
+  Object.assign(ui, { llmKey: key, llmModel: model, llmError: '' });
+  if (!S.llmKeyLooksRight(key)) {
+    ui.llmError = 'Wklej cały klucz API (zaczyna się od sk-ant-).';
+    render();
+    return;
+  }
+  ui.llmChecking = true;
+  render();
+  try {
+    await anthropic('models?limit=1', { key, headers: S.llmHeaders() });
+    llm = S.parseLlmConfig({ key, model });
+    saveLlm();
+    prefs.recsSource = 'llm';
+    savePrefs();
+    Object.assign(ui, { llmKey: null, llmModel: null, llmChecking: false });
+    render();
+    toast('Klucz zapisany. Polecane książki dobiera teraz Claude.');
+  } catch (e) {
+    ui.llmChecking = false;
+    ui.llmError =
+      e?.kind === 'key'
+        ? 'Anthropic nie przyjmuje tego klucza.'
+        : navigator.onLine === false
+          ? 'Brak połączenia z internetem.'
+          : 'Nie mogę sprawdzić klucza: Anthropic nie odpowiada.';
+    render();
+  }
+}
 
 function writeSubjects(all) {
   const kept = Object.entries(all)
@@ -739,8 +844,39 @@ const recsKey = (seedId) => (seedId ? '' : Object.values(recsFrom()).join('|'));
 function setRecsFrom(patch) {
   Object.assign(prefs.recsFrom, patch);
   savePrefs();
-  if (ui.recs && recsPool().length) findRecs();
+  refreshRecs();
+}
+
+// After the books, language or source change: Open Library looks again at
+// once when it was asked before; the language model, which costs, only when
+// asked, so its last answer for these books shows, if any.
+function refreshRecs() {
+  if (recsSource() === 'llm' || ui.recs?.source === 'llm') {
+    dropRecsSearch();
+    ui.recs = savedRecs(ui.recsSeed);
+    render();
+  } else if (ui.recs && (ui.recsSeed || recsPool().length)) findRecs();
   else render();
+}
+
+// Stops looking for what is no longer shown: Open Library at once; an
+// answer of the language model, paid for, is still kept (findRecs).
+function dropRecsSearch() {
+  if (recsSearch && ui.recs?.source !== 'llm') recsSearch.abort();
+  recsSearch = null;
+}
+
+// The last recommendations found, when for the same book (or the same
+// books), language and source; else null.
+function savedRecs(seedId) {
+  const saved = readJson(RECS_KEY);
+  const same =
+    Array.isArray(saved.results) &&
+    (saved.seedId ?? null) === seedId &&
+    (saved.lang ?? '') === prefs.recsLang &&
+    (saved.from ?? '') === recsKey(seedId) &&
+    (saved.source ?? '') === recsSource();
+  return same ? { ...saved, state: 'done' } : null;
 }
 
 // The recommendations view; the last ones found for the same book (or the
@@ -750,19 +886,8 @@ function showRecs(seedId, { replace = false, start = false } = {}) {
   ui.view = 'recs';
   ui.recsSeed = seedId;
   // A search for other books than these stops.
-  if (recsSearch && ui.recs?.seedId !== seedId) {
-    recsSearch.abort();
-    recsSearch = null;
-  }
-  if (!recsSearch) {
-    const saved = readJson(RECS_KEY);
-    const same =
-      Array.isArray(saved.results) &&
-      (saved.seedId ?? null) === seedId &&
-      (saved.lang ?? '') === prefs.recsLang &&
-      (saved.from ?? '') === recsKey(seedId);
-    ui.recs = same ? { ...saved, state: 'done' } : null;
-  }
+  if (recsSearch && ui.recs?.seedId !== seedId) dropRecsSearch();
+  if (!recsSearch) ui.recs = savedRecs(seedId);
   if (replace || history.state?.screen === 'edit') replaceNav('recs');
   else if (history.state?.screen !== 'recs') pushNav('recs');
   render();
@@ -799,7 +924,9 @@ async function findRecs() {
   const seedId = ui.recsSeed;
   const lang = prefs.recsLang;
   const from = recsKey(seedId);
-  const pool = seedId ? doc.items : recsPool();
+  const source = recsSource();
+  // Asked again, the language model hears what it recommended before.
+  const before = source && ui.recs?.source === source && ui.recs.seedId === seedId ? (ui.recs.results ?? []).map((r) => r.book.title) : [];
   recsSearch?.abort();
   const ctl = new AbortController();
   recsSearch = ctl;
@@ -808,72 +935,145 @@ async function findRecs() {
     ui.recs = { ...ui.recs, ...patch };
     if (ui.view === 'recs') render();
   };
-  ui.recs = { seedId, lang, from, state: 'loading', progress: 'Sprawdzam, o czym są Twoje książki…', results: [] };
+  const progress = source ? 'Claude dobiera książki… To może potrwać minutę albo dwie.' : 'Sprawdzam, o czym są Twoje książki…';
+  ui.recs = { seedId, lang, from, source, state: 'loading', progress, results: [] };
   render();
   try {
-    const seeds = S.recommendationSeeds(pool, { seedId });
-    if (!seeds.length) return set({ state: 'none' });
-    // The subjects of the books, looked up once in a while.
-    const subjects = readJson(SUBJECTS_KEY);
-    const now = Date.now();
-    const missing = seeds.filter((i) => !(now - (subjects[S.subjectKey(i)]?.at ?? 0) < SUBJECTS_FRESH));
-    let done = 0;
-    await inPool(missing, LOOKUPS_AT_ONCE, async (item) => {
-      const url = S.subjectLookupUrl(item);
-      try {
-        const found = url ? S.parseSubjectLookup(await getJson(url, ctl.signal, true), item) : [];
-        subjects[S.subjectKey(item)] = { at: Date.now(), subjects: found.slice(0, 40) };
-      } catch (e) {
-        if (ctl.signal.aborted) throw e;
-        // Not known this time; tried again next time.
-      }
-      done += 1;
-      set({ progress: `Sprawdzam, o czym są Twoje książki… ${done} z ${missing.length}` });
-    });
-    writeSubjects(subjects);
-    if (!seeds.some((i) => S.subjectKey(i) in subjects)) throw new Error('no answers');
-    const subjectsOf = (i) => subjects[S.subjectKey(i)]?.subjects ?? null;
-    // Books like one: that book alone, its author too.
-    const profile = seedId ? S.tasteProfile(seeds, subjectsOf, () => 2) : S.tasteProfile(pool, subjectsOf);
-    const queries = S.recommendationQueries(profile);
-    if (!queries.length) return set({ state: 'unknown' });
-    set({ progress: 'Szukam podobnych książek…' });
-    const results = (
-      await Promise.all(
-        queries.map(async (query) => {
-          try {
-            return { query, books: S.parseBooks(await getJson(S.recommendationUrl(query, { lang }), ctl.signal, !lang), lang) };
-          } catch (e) {
-            if (ctl.signal.aborted) throw e;
-            return null;
-          }
-        }),
-      )
-    ).filter(Boolean);
-    if (!results.length) throw new Error('no answers');
-    const ranked = S.rankRecommendations(results, profile, doc.items, doc.dismissed, { onlyLanguage: Boolean(lang) });
-    // How many of the books looked up Open Library knows the subjects of.
-    const known = seeds.filter((i) => subjects[S.subjectKey(i)]?.subjects?.length).length;
-    const found = { seedId, lang, from, at: Date.now(), results: ranked, known, asked: seeds.length };
+    const search = { seedId, lang, signal: ctl.signal, set, before };
+    const found = source ? await llmRecs(search) : await openLibraryRecs(search);
+    if (found.state) return set(found);
+    Object.assign(found, { seedId, lang, from, source, at: Date.now() });
     try {
       storage?.setItem(RECS_KEY, JSON.stringify(found));
     } catch {
       // Shown now, not kept.
     }
     set({ ...found, state: 'done', progress: '' });
-  } catch {
-    set({ state: navigator.onLine === false ? 'offline' : 'error', progress: '' });
+  } catch (e) {
+    if (navigator.onLine === false) set({ state: 'offline', progress: '' });
+    else if (e?.kind) set({ state: 'llm-error', kind: e.kind, detail: e.detail ?? '', progress: '' });
+    else set({ state: 'error', progress: '' });
   } finally {
     if (recsSearch === ctl) recsSearch = null;
   }
 }
 
+// Books like those on the list by their subjects in Open Library: { results,
+// known, asked }, or { state } when there is nothing to go by.
+async function openLibraryRecs({ seedId, lang, signal, set }) {
+  const pool = seedId ? doc.items : recsPool();
+  const seeds = S.recommendationSeeds(pool, { seedId });
+  if (!seeds.length) return { state: 'none' };
+  // The subjects of the books, looked up once in a while.
+  const subjects = readJson(SUBJECTS_KEY);
+  const now = Date.now();
+  const missing = seeds.filter((i) => !(now - (subjects[S.subjectKey(i)]?.at ?? 0) < SUBJECTS_FRESH));
+  let done = 0;
+  await inPool(missing, LOOKUPS_AT_ONCE, async (item) => {
+    const url = S.subjectLookupUrl(item);
+    try {
+      const found = url ? S.parseSubjectLookup(await getJson(url, signal, true), item) : [];
+      subjects[S.subjectKey(item)] = { at: Date.now(), subjects: found.slice(0, 40) };
+    } catch (e) {
+      if (signal.aborted) throw e;
+      // Not known this time; tried again next time.
+    }
+    done += 1;
+    set({ progress: `Sprawdzam, o czym są Twoje książki… ${done} z ${missing.length}` });
+  });
+  writeSubjects(subjects);
+  if (!seeds.some((i) => S.subjectKey(i) in subjects)) throw new Error('no answers');
+  const subjectsOf = (i) => subjects[S.subjectKey(i)]?.subjects ?? null;
+  // Books like one: that book alone, its author too.
+  const profile = seedId ? S.tasteProfile(seeds, subjectsOf, () => 2) : S.tasteProfile(pool, subjectsOf);
+  const queries = S.recommendationQueries(profile);
+  if (!queries.length) return { state: 'unknown' };
+  set({ progress: 'Szukam podobnych książek…' });
+  const results = (
+    await Promise.all(
+      queries.map(async (query) => {
+        try {
+          return { query, books: S.parseBooks(await getJson(S.recommendationUrl(query, { lang }), signal, !lang), lang) };
+        } catch (e) {
+          if (signal.aborted) throw e;
+          return null;
+        }
+      }),
+    )
+  ).filter(Boolean);
+  if (!results.length) throw new Error('no answers');
+  const ranked = S.rankRecommendations(results, profile, doc.items, doc.dismissed, { onlyLanguage: Boolean(lang) });
+  // How many of the books looked up Open Library knows the subjects of.
+  const known = seeds.filter((i) => subjects[S.subjectKey(i)]?.subjects?.length).length;
+  return { results: ranked, known, asked: seeds.length };
+}
+
+// Books picked by the language model, each then found in Open Library, so
+// that only real books with a page show, as editions in the language
+// chosen: { results, model, cost, asked, onList, unknown }, or { state }.
+async function llmRecs({ seedId, lang, signal, set, before }) {
+  const books = S.llmBooks(seedId ? doc.items : recsPool(), { seedId });
+  if (!books.length) return { state: 'private' };
+  const { headers, body } = S.llmRequest(books, { model: llm.model, lang, seed: Boolean(seedId), exclude: before });
+  const answer = S.parseLlmAnswer(await anthropic('messages', { method: 'POST', headers, body, signal }), books);
+  if (answer.error) throw Object.assign(new Error(answer.error), { kind: answer.error });
+  const found = [];
+  let done = 0;
+  let failed = 0;
+  let unknown = 0;
+  let onList = 0;
+  set({ progress: 'Sprawdzam polecone książki w Open Library…' });
+  await inPool(
+    answer.recs.map((rec, n) => [rec, n]),
+    LOOKUPS_AT_ONCE,
+    async ([rec, n]) => {
+      const url = S.bookLookupUrl(rec, { lang });
+      try {
+        const book = url ? S.matchBook(S.parseBooks(await getJson(url, signal, !lang), lang), rec) : null;
+        if (!book) unknown += 1;
+        else if (S.bookOnList(doc.items, book) || S.isDismissed(doc, book.url)) onList += 1;
+        else found[n] = { book, because: rec.because, why: rec.why, topics: [], sameAuthor: false };
+      } catch (e) {
+        if (signal.aborted) throw e;
+        failed += 1;
+      }
+      done += 1;
+      set({ progress: `Sprawdzam polecone książki w Open Library… ${done} z ${answer.recs.length}` });
+    },
+  );
+  if (answer.recs.length && failed === answer.recs.length) throw new Error('no answers');
+  const seen = new Set();
+  const results = found.filter((r) => r && !seen.has(r.book.url) && seen.add(r.book.url));
+  return { results, model: answer.model, cost: answer.cost, asked: answer.recs.length, onList, unknown: unknown + failed };
+}
+
 function recsView() {
   const r = ui.recs;
   const seed = ui.recsSeed ? doc.items.find((i) => i.id === ui.recsSeed) : null;
-  const intro = seed
-    ? `<p class="recs-intro">Książki podobne do „${esc(S.titleOf(seed))}”: o tym samym i tego samego autora. <button type="button" class="link" data-action="recs-all">${SKIN ? 'Polecane do całej półki' : 'Polecane do wszystkich książek'}</button></p>`
-    : '<p class="recs-intro">Książki podobne do Twoich: o tym samym co te, które oceniasz najwyżej, i tych samych autorów. Niska ocena odsuwa podobne książki.</p>';
+  const source = recsSource();
+  const all = `<button type="button" class="link" data-action="recs-all">${SKIN ? 'Polecane do całej półki' : 'Polecane do wszystkich książek'}</button>`;
+  let intro;
+  if (source) {
+    intro = seed
+      ? `<p class="recs-intro">Książki, które Claude uważa za podobne do „${esc(S.titleOf(seed))}”. ${all}</p>`
+      : '<p class="recs-intro">Książki, które Claude dobiera do Twoich: przede wszystkim do tych, które oceniasz najwyżej. Niska ocena odsuwa podobne książki.</p>';
+  } else {
+    intro = seed
+      ? `<p class="recs-intro">Książki podobne do „${esc(S.titleOf(seed))}”: o tym samym i tego samego autora. ${all}</p>`
+      : '<p class="recs-intro">Książki podobne do Twoich: o tym samym co te, które oceniasz najwyżej, i tych samych autorów. Niska ocena odsuwa podobne książki.</p>';
+  }
+  // Who looks for them, when the language model is set up.
+  const sources = llm
+    ? `<div class="chips recs-source" role="group" aria-label="Kto szuka"><span class="chips-label">Szuka:</span>${[
+        ['', 'Open Library'],
+        ['llm', 'Claude'],
+      ]
+        .map(([v, label]) => {
+          const on = source === v;
+          return `<button type="button" class="chip${on ? ' on' : ''}" aria-pressed="${on}" data-action="recs-source" data-value="${v}">${label}</button>`;
+        })
+        .join('')}</div>`
+    : '';
   const langs = prefs.bookLangs.length
     ? `<div class="chips book-langs" role="group" aria-label="Język wydania"><span class="chips-label">Wydane:</span>${['', ...prefs.bookLangs]
         .map((code) => {
@@ -917,10 +1117,21 @@ function recsView() {
   } else if (pool && !pool.length) {
     body = `<p class="book-state" role="status">Żadna książka nie pasuje. <button type="button" class="link" data-action="recs-from-all">Wszystkie książki</button></p>`;
   } else if (!r) {
+    const note = source
+      ? `${seed ? 'Tytuł, autor i ocena tej książki trafią' : 'Tytuły, autorzy, oceny i stan wybranych książek (bez notatek i bez książek z tagiem #prywatne) trafią'} do Anthropic (${esc(llmModelName(llm.model))}) dopiero po naciśnięciu przycisku, a polecone książki potem do Open Library.`
+      : 'Tytuły i autorzy Twoich książek trafią do Open Library dopiero po naciśnięciu przycisku.';
     body = `<div class="row">${find('Znajdź książki dla mnie', true)}</div>
-      <p class="field-note">Tytuły i autorzy Twoich książek trafią do Open Library dopiero po naciśnięciu przycisku.</p>`;
+      <p class="field-note">${note}</p>`;
   } else if (r.state === 'loading') {
     body = `<p class="book-state" role="status">${esc(r.progress)}</p>`;
+  } else if (r.state === 'llm-error') {
+    const fix = ['key', 'access', 'credit'].includes(r.kind)
+      ? '<button type="button" class="link" data-action="settings">Ustawienia</button>'
+      : '<button type="button" class="link" data-action="recs-find">Spróbuj jeszcze raz</button>';
+    const detail = r.kind === 'bad' && r.detail ? ` (${esc(r.detail)})` : '';
+    body = `<p class="book-state" role="status">${esc(LLM_ERRORS[r.kind] ?? LLM_ERRORS.bad)}${detail} ${fix}</p>`;
+  } else if (r.state === 'private') {
+    body = `<p class="book-state" role="status">Wybrane książki mają tag #prywatne, więc nie trafią do Claude’a.</p>`;
   } else if (r.state === 'error' || r.state === 'offline') {
     const why = r.state === 'offline' ? 'Brak połączenia z internetem.' : 'Open Library nie odpowiada.';
     body = `<p class="book-state" role="status">${why} <button type="button" class="link" data-action="recs-find">Spróbuj jeszcze raz</button></p>`;
@@ -932,9 +1143,9 @@ function recsView() {
     const shown = r.results.map((rec, index) => [rec, index]).filter(([rec]) => !S.isDismissed(doc, rec.book.url));
     body = `${shown.length ? `<ul class="items recs">${shown.map(([rec, index]) => recView(rec, index, !seed)).join('')}</ul>` : '<p class="book-state">Nic nowego tym razem.</p>'}
       <div class="row recs-more">${find('Szukaj innych')}</div>
-      <p class="field-note">Z Open Library, ${esc(ago(r.at))}.${
+      <p class="field-note">${r.source ? llmNote(r) : `Z Open Library, ${esc(ago(r.at))}.${
         !seed && r.asked > 1 ? ` Open Library zna tematy ${r.known} z ${r.asked} sprawdzonych książek.` : ''
-      } Każde szukanie losuje część tematów, więc daje trochę inne książki.</p>`;
+      } Każde szukanie losuje część tematów, więc daje trochę inne książki.`}</p>`;
   }
   return `<header class="bar">
       <button class="icon-btn" type="button" data-action="back" aria-label="Wróć" title="Wróć">${ICON.back}</button>
@@ -942,9 +1153,21 @@ function recsView() {
       <span class="bar-spacer"></span>
     </header>
     ${intro}
+    ${sources}
     ${filters}
     ${langs}
     ${body}`;
+}
+
+// Under the books from the language model: which model, when, at what cost,
+// and what of its answer is not shown.
+function llmNote(r) {
+  const cost = Number.isFinite(r.cost) ? `, koszt ok. ${usd(r.cost)}` : '';
+  const left = [
+    r.onList ? `${SKIN ? 'na półce' : 'na liście'} albo odrzucone: ${r.onList}` : '',
+    r.unknown ? `nieznalezione w Open Library${r.lang ? ' w tym języku' : ''}: ${r.unknown}` : '',
+  ].filter(Boolean);
+  return `${esc(llmModelName(r.model))}, ${esc(ago(r.at))}${cost}. Claude polecił ${countText(r.asked, 'book')}${left.length ? `; ${left.join('; ')}` : ''}. „Szukaj innych” pomija to, co już polecił.`;
 }
 
 // A title without its subtitle, at most about 50 characters.
@@ -986,6 +1209,7 @@ function recView(rec, index, withBooks) {
       <a class="item-title" href="${esc(book.url)}" target="_blank" rel="noopener noreferrer">${esc(book.title)}</a>
       ${info ? `<p class="item-info">${info}</p>` : ''}
       ${why.length ? `<p class="rec-why">${why.join(' · ')}</p>` : ''}
+      ${rec.why ? `<p class="rec-note">${esc(rec.why)}</p>` : ''}
     </div>
     ${dismiss}
     ${actions}
@@ -1197,10 +1421,11 @@ function settingsView() {
       <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
       <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
       <p><strong>Książki:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki”. Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Nad wynikami wybierasz język wydania spośród języków ustawionych niżej.</p>
-      <p><strong>Polecane książki</strong> (gwiazdki u góry, gdy na liście są książki): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i tych samych autorów. „Podobne książki” w edycji książki szuka podobnych do niej. Odrzuconej krzyżykiem książki aplikacja więcej nie poleci.</p>
+      <p><strong>Polecane książki</strong> (gwiazdki u góry, gdy na liście są książki): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i tych samych autorów. „Podobne książki” w edycji książki szuka podobnych do niej. Odrzuconej krzyżykiem książki aplikacja więcej nie poleci. Z kluczem API Anthropic (niżej, „Model językowy”) książki może dobierać Claude.</p>
       <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
     </section>`}
     ${booksSection()}
+    ${llmSection()}
     ${tags.length ? tagsSection(tags) : ''}
     <section>
       <h2>Kopia</h2>
@@ -1211,6 +1436,41 @@ function settingsView() {
       ${ui.importMsg ? `<p class="field-note" role="status">${esc(ui.importMsg)}</p>` : ''}
     </section>
     <p class="version">${APP_NAME} ${VERSION} · ${SKIN ? `książek: ${listItems().length}` : `linków: ${doc.items.length}`} · <a href="https://github.com/gchrupala/doczytania" target="_blank" rel="noopener">kod</a></p>`;
+}
+
+// The language model for recommendations: the key, checked when saved, and
+// the model.
+const LLM_NOTES = { 'claude-opus-5-5': ' (najlepszy)', 'claude-haiku-5-5': ' (najtańszy)' };
+function llmSection() {
+  const options = (value) =>
+    S.LLM_MODELS.map((m) => `<option value="${m.id}"${m.id === value ? ' selected' : ''}>${esc(m.name + (LLM_NOTES[m.id] ?? ''))}</option>`).join('');
+  const head = `<h2>Model językowy</h2>
+      <p>Polecane książki może dobierać też Claude, model językowy firmy Anthropic, z Twoim kluczem API. Lepiej niż tematy z Open Library rozumie, co łączy książki. Każde szukanie kosztuje: z Opusem zwykle kilka centów, z Haiku ułamek centa; koszt widać pod wynikami.</p>`;
+  const note = `<p class="field-note">Klucz zostaje na tym urządzeniu: nie trafia do danych, kopii ani synchronizacji. Ustaw na koncie Anthropic limit wydatków. Do Anthropic trafiają tylko tytuły, autorzy, oceny i stan wybranych książek, bez notatek i bez książek z tagiem #prywatne, i dopiero po naciśnięciu „Znajdź”.</p>`;
+  if (llm) {
+    return `<section>${head}
+      <div class="edit llm-edit">
+        <p>Klucz zapisany (…${esc(llm.key.slice(-4))}).</p>
+        <label for="llm-model">Model</label>
+        <select id="llm-model" data-llm="model">${options(llm.model)}</select>
+      </div>
+      <div class="row">
+        <button class="btn${ui.confirmLlmForget ? ' danger' : ''}" type="button" data-action="llm-forget">${ui.confirmLlmForget ? 'Na pewno?' : 'Usuń klucz'}</button>
+      </div>
+      ${note}
+    </section>`;
+  }
+  return `<section>${head}
+      <form id="llm-form" class="edit llm-edit" novalidate>
+        <label for="llm-key">Klucz API Anthropic <a class="label-link" href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">utwórz</a></label>
+        <input id="llm-key" class="token" type="password" placeholder="sk-ant-…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(ui.llmKey ?? '')}">
+        <label for="llm-model">Model</label>
+        <select id="llm-model">${options(ui.llmModel ?? S.LLM_MODELS[0].id)}</select>
+        ${ui.llmError ? `<p class="error" role="alert">${esc(ui.llmError)}</p>` : ''}
+        <button class="btn primary wide" type="submit"${ui.llmChecking ? ' disabled' : ''}>${ui.llmChecking ? 'Sprawdzam klucz…' : 'Zapisz'}</button>
+      </form>
+      ${note}
+    </section>`;
 }
 
 // The look of the app on this device: Doczytania or Libreria.
@@ -1232,7 +1492,7 @@ function libreriaSection() {
   return `<section>
       <h2>Libreria</h2>
       <p><strong>Dodawanie:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki” (albo Enter). Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Link do książki (np. z Lubimyczytać albo Goodreads) też możesz wkleić w to pole.</p>
-      <p><strong>Polecane</strong> (gwiazdki u góry): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i ich autorów. Niska ocena odsuwa podobne książki. Odrzuconą krzyżykiem książkę aplikacja więcej nie poleci, także na innych urządzeniach. Polecenia do jednej książki: „Podobne książki” w jej edycji.</p>
+      <p><strong>Polecane</strong> (gwiazdki u góry): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i ich autorów. Niska ocena odsuwa podobne książki. Odrzuconą krzyżykiem książkę aplikacja więcej nie poleci, także na innych urządzeniach. Polecenia do jednej książki: „Podobne książki” w jej edycji. Z kluczem API Anthropic (niżej, „Model językowy”) książki może dobierać Claude.</p>
       <p>Libreria to Doczytania w innej szacie: te same dane i ta sama synchronizacja, tylko książki. Wszystkie linki wrócą po wybraniu wyglądu Doczytania wyżej.</p>
     </section>`;
 }
@@ -2059,8 +2319,30 @@ function onClick(e) {
     case 'recs-lang':
       prefs.recsLang = prefs.bookLangs.includes(value) ? value : '';
       savePrefs();
-      if (ui.recs) findRecs();
-      else render();
+      refreshRecs();
+      break;
+    case 'recs-source':
+      prefs.recsSource = value === 'llm' ? 'llm' : '';
+      savePrefs();
+      dropRecsSearch();
+      ui.recs = savedRecs(ui.recsSeed);
+      render();
+      break;
+    case 'llm-forget':
+      if (!ui.confirmLlmForget) {
+        ui.confirmLlmForget = true;
+        render();
+        setTimeout(() => {
+          ui.confirmLlmForget = false;
+          if (ui.view === 'settings') render();
+        }, 4000);
+        break;
+      }
+      ui.confirmLlmForget = false;
+      llm = null;
+      saveLlm();
+      render();
+      toast('Klucz API usunięty z tego urządzenia.');
       break;
     case 'rec-add':
     case 'rec-read':
@@ -2302,6 +2584,13 @@ app.addEventListener('change', (e) => {
   else if (recs === 'tag') setRecsFrom({ tag: value });
 });
 
+// The model of the language model, once the key is saved.
+app.addEventListener('change', (e) => {
+  if (e.target.dataset?.llm !== 'model' || !llm) return;
+  llm = S.parseLlmConfig({ ...llm, model: e.target.value });
+  saveLlm();
+});
+
 // While the period slider moves: its label and how many books match; the
 // books are chosen when it stops.
 app.addEventListener('input', (e) => {
@@ -2353,6 +2642,8 @@ app.addEventListener('submit', (e) => {
     else document.getElementById('q')?.blur();
   } else if (e.target.id === 'shelf-form') {
     saveShelf(e.target);
+  } else if (e.target.id === 'llm-form') {
+    saveLlmKey(document.getElementById('llm-key').value, document.getElementById('llm-model').value);
   } else if (e.target.id === 'sync-form') {
     connectSync(
       document.getElementById('sync-repo').value,

@@ -965,3 +965,133 @@ test('books turned down stay so on every device; taking one back wins when later
   assert.deepEqual(S.parseDoc({ items: [], dismissed: { x: 'y', z: 0, k: 5 } }).dismissed, { k: 5 });
   assert.equal(S.stableJson(S.mergeDocs(S.parseDoc({ items: [] }), null)), S.stableJson(S.parseDoc({ items: [] })));
 });
+
+// ---------- recommendations by a language model ----------
+
+test('the key and model for the language model: a key as pasted, a known model', () => {
+  assert.equal(S.parseLlmConfig(null), null);
+  assert.equal(S.parseLlmConfig({ key: 'za krótki' }), null);
+  assert.equal(S.parseLlmConfig({ key: 'sk-ant api03 with spaces in it' }), null);
+  const key = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz_0123456789';
+  assert.deepEqual(S.parseLlmConfig({ key: ` ${key} `, model: 'gpt' }), { key, model: 'claude-opus-5-5' });
+  assert.deepEqual(S.parseLlmConfig({ key, model: 'claude-haiku-5-5' }), { key, model: 'claude-haiku-5-5' });
+});
+
+test('the books the language model hears of: no private ones, rated first, at most max', () => {
+  const doc = S.emptyDoc();
+  const toRead = book(doc, 1, { title: 'Do przeczytania' }, min(5));
+  const read = book(doc, 2, { read: true, title: 'Przeczytana' });
+  const five = book(doc, 3, { read: true, rating: 5, title: 'Na piątkę' });
+  const one = book(doc, 4, { read: true, rating: 1, title: 'Na jedynkę' });
+  const secret = book(doc, 5, { read: true, rating: 5, title: 'Pamiętnik' });
+  S.updateItem(doc, secret.id, { tags: ['prywatne'] }, min(6));
+  S.addItem(doc, { url: 'https://example.com/artykul', title: 'Artykuł' }, min(7), rnd);
+  assert.deepEqual(S.llmBooks(doc.items).map((i) => i.id), [five.id, one.id, read.id, toRead.id]);
+  assert.deepEqual(S.llmBooks(doc.items, { max: 2 }).map((i) => i.id), [five.id, one.id]);
+  // One book asked for goes even when private: it was asked for.
+  assert.deepEqual(S.llmBooks(doc.items, { seedId: secret.id }).map((i) => i.id), [secret.id]);
+});
+
+test('the request to the language model: numbered books, structured answer, fallbacks where there are any', () => {
+  const doc = S.emptyDoc();
+  const five = book(doc, 1, { read: true, rating: 5, title: 'Sąsiedzi', author: 'Jan Tomasz Gross' });
+  const unread = book(doc, 2, { title: 'Solaris' });
+  S.updateItem(doc, five.id, { note: 'moja notatka, nie dla modelu' }, min(3));
+  const books = S.llmBooks(doc.items);
+  const { headers, body } = S.llmRequest(books, { model: 'claude-opus-5-5', lang: 'pl', exclude: ['Strach', 'Strach', ''] });
+  assert.equal(headers['anthropic-dangerous-direct-browser-access'], 'true');
+  assert.equal(headers['anthropic-beta'], 'server-side-fallback-2026-07-01');
+  assert.equal(headers['content-type'], 'application/json');
+  assert.equal('x-api-key' in headers, false);
+  assert.equal(body.model, 'claude-opus-5-5');
+  assert.equal(body.fallbacks, 'default');
+  assert.equal(body.output_config.effort, 'medium');
+  assert.equal(body.output_config.format.type, 'json_schema');
+  assert.deepEqual(body.output_config.format.schema.required, ['books']);
+  assert.equal('thinking' in body || 'temperature' in body, false);
+  const prompt = body.messages[0].content;
+  assert.match(prompt, /^1\. Sąsiedzi — Jan Tomasz Gross \| read, rated 5\/5$/m);
+  assert.match(prompt, /^2\. Solaris — Stanisław Lem \| to read$/m);
+  assert.match(prompt, /published in Polish/);
+  assert.match(prompt, /Not these, recommended before: "Strach"\./);
+  assert.doesNotMatch(prompt, /notatka/);
+  assert.equal(unread.status, 'unread');
+  // Haiku has no fallbacks.
+  const haiku = S.llmRequest(books, { model: 'claude-haiku-5-5' });
+  assert.equal('fallbacks' in haiku.body, false);
+  assert.equal('anthropic-beta' in haiku.headers, false);
+  assert.doesNotMatch(haiku.body.messages[0].content, /published in|recommended before/);
+  assert.match(S.llmRequest([five], { seed: true }).body.messages[0].content, /books like this one/);
+});
+
+test('the answer of the language model: books with the books of the list they are like, or what went wrong', () => {
+  const doc = S.emptyDoc();
+  const a = book(doc, 1, { title: 'Sąsiedzi' });
+  const b = book(doc, 2, { title: 'Solaris' });
+  const books = [a, b];
+  const answer = (books, extra = {}) => ({
+    model: 'claude-opus-5-5',
+    stop_reason: 'end_turn',
+    usage: { input_tokens: 2000, output_tokens: 3000 },
+    content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify({ books }) }],
+    ...extra,
+  });
+  const res = S.parseLlmAnswer(
+    answer([
+      { title: 'Strach', author: 'Jan Tomasz Gross', why: 'Ten sam autor, ta sama historia.', like: [1, 1, 7] },
+      { title: '  Strach: antysemityzm w Polsce ', author: 'J. T. Gross', why: 'Drugi raz.', like: [1] },
+      { title: '', author: 'Nikt', why: '', like: [] },
+      { title: 'Niezwyciężony', author: 'Stanisław Lem', why: 'Jak Solaris.', like: [2, 1] },
+    ]),
+    books,
+  );
+  assert.deepEqual(res.recs, [
+    { title: 'Strach', author: 'Jan Tomasz Gross', why: 'Ten sam autor, ta sama historia.', because: [a.id] },
+    { title: 'Niezwyciężony', author: 'Stanisław Lem', why: 'Jak Solaris.', because: [b.id, a.id] },
+  ]);
+  assert.equal(res.model, 'claude-opus-5-5');
+  assert.equal(res.cost, (2000 * 4 + 3000 * 20) / 1e6);
+  assert.equal(S.llmCost({ model: 'claude-opus-5', usage: { input_tokens: 1 } }), null);
+  assert.deepEqual(S.parseLlmAnswer(answer([], { stop_reason: 'refusal', content: [] }), books), { error: 'refusal' });
+  assert.deepEqual(S.parseLlmAnswer({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"books": [' }] }, books), { error: 'long' });
+  assert.deepEqual(S.parseLlmAnswer({ content: [{ type: 'text', text: '{"titles": []}' }] }, books), { error: 'format' });
+  assert.deepEqual(S.parseLlmAnswer(null, books), { error: 'format' });
+});
+
+test('errors of the language model by kind', () => {
+  assert.equal(S.llmErrorKind(401, {}), 'key');
+  assert.equal(S.llmErrorKind(403, {}), 'access');
+  assert.equal(S.llmErrorKind(400, { error: { message: 'Your credit balance is too low to access the Anthropic API.' } }), 'credit');
+  assert.equal(S.llmErrorKind(429, null), 'limit');
+  assert.equal(S.llmErrorKind(529, null), 'busy');
+  assert.equal(S.llmErrorKind(500, null), 'busy');
+  assert.equal(S.llmErrorKind(400, { error: { message: 'max_tokens: too large' } }), 'bad');
+});
+
+test('a recommended book is looked up in Open Library and must be the same book', () => {
+  const url = new URL(S.bookLookupUrl({ title: 'Neighbors: The Destruction of the Jewish Community in Jedwabne', author: 'Jan T. Gross, Someone' }, { lang: 'pl' }));
+  assert.equal(url.searchParams.get('q'), 'Neighbors Jan T. Gross');
+  assert.equal(url.searchParams.get('lang'), 'pl');
+  assert.equal(url.searchParams.get('language'), 'pol');
+  assert.equal(new URL(S.bookLookupUrl({ title: 'Solaris', author: '' })).searchParams.has('lang'), false);
+  assert.equal(S.bookLookupUrl({ title: '', author: '' }), null);
+  const found = S.parseBooks(
+    {
+      docs: [
+        { key: '/works/OL1W', title: 'Neighbors in the Hood', author_name: ['Someone Else'] },
+        { key: '/works/OL2W', title: 'Neighbors', author_name: ['Jan Tomasz Gross'], editions: { docs: [{ title: 'Sąsiedzi', language: ['pol'] }] } },
+      ],
+    },
+    'pl',
+  );
+  // The work title counts as well as the title of the edition.
+  assert.equal(S.matchBook(found, { title: 'Neighbors: The Destruction…', author: 'Jan T. Gross' })?.url, 'https://openlibrary.org/works/OL2W');
+  assert.equal(S.matchBook(found, { title: 'Sąsiedzi', author: 'Gross' })?.url, 'https://openlibrary.org/works/OL2W');
+  // Another author: not the book.
+  assert.equal(S.matchBook(found, { title: 'Neighbors', author: 'Fred Rogers' }), null);
+  // A title the catalogue has longer, by the same author.
+  const longer = S.parseBooks({ docs: [{ key: '/works/OL3W', title: 'The Emperor of All Maladies a biography of cancer', author_name: ['Siddhartha Mukherjee'] }] });
+  assert.equal(S.matchBook(longer, { title: 'The Emperor of All Maladies', author: 'Siddhartha Mukherjee' })?.url, 'https://openlibrary.org/works/OL3W');
+  assert.equal(S.matchBook(longer, { title: 'Emperor', author: 'Siddhartha Mukherjee' })?.url, 'https://openlibrary.org/works/OL3W');
+  assert.equal(S.matchBook(longer, { title: 'The Gene', author: 'Siddhartha Mukherjee' }), null);
+});
