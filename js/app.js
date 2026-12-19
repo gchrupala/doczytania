@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '33';
+const VERSION = '34';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -801,7 +801,7 @@ async function saveLlmKey(provider, keyInput, model) {
     ui.llmChecking = false;
     ui.llmError =
       e?.kind === 'key'
-        ? `${who.name} nie przyjmuje tego klucza.`
+        ? `${who.name} nie przyjmuje tego klucza. Sprawdź, czy wkleił się cały; nowy klucz może zacząć działać dopiero po kilku minutach.`
         : navigator.onLine === false
           ? 'Brak połączenia z internetem.'
           : `Nie mogę sprawdzić klucza: ${who.name} nie odpowiada.`;
@@ -1491,7 +1491,7 @@ function llmSection() {
           (id) => `<option value="${id}"${id === provider ? ' selected' : ''}>${esc(`${S.LLM_PROVIDERS[id].model} (${S.LLM_PROVIDERS[id].name})`)}</option>`,
         ).join('')}</select>
         <label for="llm-key">Klucz API ${esc(who.name)} <a class="label-link" href="${who.keys}" target="_blank" rel="noopener">utwórz</a></label>
-        <input id="llm-key" class="token" type="password" placeholder="${provider === 'anthropic' ? 'sk-ant-…' : ''}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(ui.llmKey ?? '')}">
+        <input id="llm-key" class="token" type="text" placeholder="${provider === 'anthropic' ? 'sk-ant-…' : ''}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(ui.llmKey ?? '')}">
         <label for="llm-model">Model</label>
         <select id="llm-model">${options(provider, ui.llmModel ?? S.llmModels(provider)[0].id)}</select>
         ${ui.llmError ? `<p class="error" role="alert">${esc(ui.llmError)}</p>` : ''}
