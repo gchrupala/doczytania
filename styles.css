@@ -1244,3 +1244,26 @@ body.dropping main {
 .recs-more + .field-note {
   text-align: center;
 }
+
+/* Which books recommendations come from. */
+.recs-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0 4px;
+}
+
+.recs-filter select {
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.recs-count {
+  margin: 2px 0 4px;
+}

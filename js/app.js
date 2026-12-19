@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '25';
+const VERSION = '26';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -86,6 +86,13 @@ prefs.bookLangs = Array.isArray(prefs.bookLangs) ? S.parseLanguages(prefs.bookLa
 if (!prefs.bookLangs.includes(prefs.bookLang)) prefs.bookLang = '';
 // The language of the recommended books ('' for any).
 if (!prefs.bookLangs.includes(prefs.recsLang)) prefs.recsLang = '';
+// Which books recommendations come from (S.recommendationBooks).
+{
+  const f = prefs.recsFrom ?? {};
+  const date = ['added', 'read'].includes(f.date) ? f.date : '';
+  const days = S.REC_PERIODS.includes(f.days) && (f.days || date === 'read') ? f.days : 90;
+  prefs.recsFrom = { date, days, tag: typeof f.tag === 'string' ? f.tag : '' };
+}
 // The filters of the list: Libreria keeps its own (books only).
 let listPrefs = prefs;
 
@@ -703,8 +710,26 @@ function rememberSubjects(item, subjects) {
   writeSubjects({ ...readJson(SUBJECTS_KEY), [S.subjectKey(item)]: { at: Date.now(), subjects: subjects.slice(0, 40) } });
 }
 
+// The books recommendations come from, as chosen; a tag no book has any
+// more counts as none.
+function recsFrom() {
+  const { date, days, tag } = prefs.recsFrom;
+  const known = tag && doc.items.some((i) => isBook(i) && i.tags.includes(tag));
+  return { date, days: date ? days : 0, tag: known ? tag : '' };
+}
+const recsPool = () => S.recommendationBooks(doc.items, recsFrom(), Date.now());
+// Which filter recommendations were found with: none for one book.
+const recsKey = (seedId) => (seedId ? '' : Object.values(recsFrom()).join('|'));
+
+function setRecsFrom(patch) {
+  Object.assign(prefs.recsFrom, patch);
+  savePrefs();
+  if (ui.recs && recsPool().length) findRecs();
+  else render();
+}
+
 // The recommendations view; the last ones found for the same book (or the
-// whole list) and language show at once. start: look for them right away.
+// same books) and language show at once. start: look for them right away.
 function showRecs(seedId, { replace = false, start = false } = {}) {
   if (ui.view === 'list') ui.listScroll = window.scrollY;
   ui.view = 'recs';
@@ -716,7 +741,11 @@ function showRecs(seedId, { replace = false, start = false } = {}) {
   }
   if (!recsSearch) {
     const saved = readJson(RECS_KEY);
-    const same = Array.isArray(saved.results) && (saved.seedId ?? null) === seedId && (saved.lang ?? '') === prefs.recsLang;
+    const same =
+      Array.isArray(saved.results) &&
+      (saved.seedId ?? null) === seedId &&
+      (saved.lang ?? '') === prefs.recsLang &&
+      (saved.from ?? '') === recsKey(seedId);
     ui.recs = same ? { ...saved, state: 'done' } : null;
   }
   if (replace || history.state?.screen === 'edit') replaceNav('recs');
@@ -754,6 +783,8 @@ async function inPool(list, size, run) {
 async function findRecs() {
   const seedId = ui.recsSeed;
   const lang = prefs.recsLang;
+  const from = recsKey(seedId);
+  const pool = seedId ? doc.items : recsPool();
   recsSearch?.abort();
   const ctl = new AbortController();
   recsSearch = ctl;
@@ -762,10 +793,10 @@ async function findRecs() {
     ui.recs = { ...ui.recs, ...patch };
     if (ui.view === 'recs') render();
   };
-  ui.recs = { seedId, lang, state: 'loading', progress: 'Sprawdzam, o czym są Twoje książki…', results: [] };
+  ui.recs = { seedId, lang, from, state: 'loading', progress: 'Sprawdzam, o czym są Twoje książki…', results: [] };
   render();
   try {
-    const seeds = S.recommendationSeeds(doc.items, { seedId });
+    const seeds = S.recommendationSeeds(pool, { seedId });
     if (!seeds.length) return set({ state: 'none' });
     // The subjects of the books, looked up once in a while.
     const subjects = readJson(SUBJECTS_KEY);
@@ -788,7 +819,7 @@ async function findRecs() {
     if (!seeds.some((i) => S.subjectKey(i) in subjects)) throw new Error('no answers');
     const subjectsOf = (i) => subjects[S.subjectKey(i)]?.subjects ?? null;
     // Books like one: that book alone, its author too.
-    const profile = seedId ? S.tasteProfile(seeds, subjectsOf, () => 2) : S.tasteProfile(doc.items, subjectsOf);
+    const profile = seedId ? S.tasteProfile(seeds, subjectsOf, () => 2) : S.tasteProfile(pool, subjectsOf);
     const queries = S.recommendationQueries(profile);
     if (!queries.length) return set({ state: 'unknown' });
     set({ progress: 'Szukam podobnych książek…' });
@@ -806,7 +837,7 @@ async function findRecs() {
     ).filter(Boolean);
     if (!results.length) throw new Error('no answers');
     const ranked = S.rankRecommendations(results, profile, doc.items, doc.dismissed, { onlyLanguage: Boolean(lang) });
-    const found = { seedId, lang, at: Date.now(), results: ranked };
+    const found = { seedId, lang, from, at: Date.now(), results: ranked };
     try {
       storage?.setItem(RECS_KEY, JSON.stringify(found));
     } catch {
@@ -834,10 +865,32 @@ function recsView() {
         })
         .join('')}</div>`
     : '';
+  // Which books: added or read lately, with a tag.
+  let filters = '';
+  let pool = null;
+  if (!seed && doc.items.some(isBook)) {
+    const f = recsFrom();
+    pool = recsPool();
+    const select = (name, label, options, value) =>
+      `<select data-recs="${name}" aria-label="${label}">${options
+        .map(([v, l]) => `<option value="${esc(String(v))}"${String(v) === String(value) ? ' selected' : ''}>${esc(l)}</option>`)
+        .join('')}</select>`;
+    const periods = { 30: 'w ostatnim miesiącu', 90: 'w ostatnich 3 miesiącach', 365: 'w ostatnim roku', 0: 'kiedykolwiek' };
+    const tags = S.tagCounts(doc.items.filter(isBook));
+    filters = `<div class="recs-filter" role="group" aria-label="Z których książek polecać">
+        <span class="chips-label">Z książek:</span>
+        ${select('date', 'Które', [['', 'wszystkich'], ['added', 'dodanych'], ['read', 'przeczytanych']], f.date)}
+        ${f.date ? select('days', 'Kiedy', S.REC_PERIODS.filter((d) => d || f.date === 'read').map((d) => [d, periods[d]]), f.days) : ''}
+        ${tags.length ? select('tag', 'Tag', [['', 'z dowolnym tagiem'], ...tags.map(([t]) => [t, `#${t}`])], f.tag) : ''}
+      </div>
+      ${(f.date || f.tag) && pool.length ? `<p class="field-note recs-count">Pasuje: ${countText(pool.length, 'book')}.</p>` : ''}`;
+  }
   const find = (label, primary = false) => `<button class="btn${primary ? ' primary' : ''}" type="button" data-action="recs-find">${ICON.spark} ${label}</button>`;
   let body;
   if (!doc.items.some(isBook)) {
     body = `<p class="empty">Na ${SKIN ? 'półce' : 'liście'} nie ma jeszcze książek. Dodaj kilka i oceń te przeczytane, a ${APP_NAME} ${SKIN ? 'poleci' : 'polecą'} podobne.</p>`;
+  } else if (pool && !pool.length) {
+    body = `<p class="book-state" role="status">Żadna książka nie pasuje. <button type="button" class="link" data-action="recs-from-all">Wszystkie książki</button></p>`;
   } else if (!r) {
     body = `<div class="row">${find('Znajdź książki dla mnie', true)}</div>
       <p class="field-note">Tytuły i autorzy Twoich książek trafią do Open Library dopiero po naciśnięciu przycisku.</p>`;
@@ -847,7 +900,7 @@ function recsView() {
     const why = r.state === 'offline' ? 'Brak połączenia z internetem.' : 'Open Library nie odpowiada.';
     body = `<p class="book-state" role="status">${why} <button type="button" class="link" data-action="recs-find">Spróbuj jeszcze raz</button></p>`;
   } else if (r.state === 'none') {
-    body = '<p class="book-state" role="status">Oceń albo oznacz jako przeczytane kilka książek: polecenia biorą się z nich.</p>';
+    body = `<p class="book-state" role="status">${pool?.length < doc.items.filter(isBook).length ? 'Wybrane książki mają' : 'Twoje książki mają'} niskie oceny, więc nie ma z czego polecać.</p>`;
   } else if (r.state === 'unknown') {
     body = `<p class="book-state" role="status">Open Library nie zna tematów ${seed ? 'tej książki' : 'Twoich książek'}, więc nie ma z czego polecać.</p>`;
   } else {
@@ -862,6 +915,7 @@ function recsView() {
       <span class="bar-spacer"></span>
     </header>
     ${intro}
+    ${filters}
     ${langs}
     ${body}`;
 }
@@ -1966,6 +2020,9 @@ function onClick(e) {
     case 'recs-find':
       findRecs();
       break;
+    case 'recs-from-all':
+      setRecsFrom({ date: '', tag: '' });
+      break;
     case 'recs-lang':
       prefs.recsLang = prefs.bookLangs.includes(value) ? value : '';
       savePrefs();
@@ -2200,6 +2257,18 @@ app.addEventListener('change', (e) => {
   applySkin();
   render();
   toast(SKIN ? 'Libreria: tylko książki.' : 'Doczytania: wszystkie linki.');
+});
+
+// Which books recommendations come from.
+app.addEventListener('change', (e) => {
+  const { recs } = e.target.dataset ?? {};
+  const value = e.target.value;
+  if (recs === 'date') {
+    const date = ['added', 'read'].includes(value) ? value : '';
+    // Added "any time" is all books.
+    setRecsFrom({ date, days: prefs.recsFrom.days || date === 'read' ? prefs.recsFrom.days : 90 });
+  } else if (recs === 'days' && S.REC_PERIODS.includes(Number(value))) setRecsFrom({ days: Number(value) });
+  else if (recs === 'tag') setRecsFrom({ tag: value });
 });
 
 app.addEventListener('change', (e) => {

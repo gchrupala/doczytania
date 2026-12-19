@@ -810,6 +810,23 @@ export function recommendationSeeds(items, { seedId = null, max = MAX_SEEDS } = 
     .slice(0, max);
 }
 
+// The periods the books recommendations come from can be limited to, in
+// days; 0 for any time.
+export const REC_PERIODS = [30, 90, 365, 0];
+
+// The books recommendations come from: those added (date 'added') or read
+// (date 'read') in the last `days` days, or any time when days is 0; with
+// the tag, when given. Books only; '' as date for all of them.
+export function recommendationBooks(items, { date = '', days = 0, tag = '' } = {}, now) {
+  const since = days > 0 ? now - days * 86400000 : -Infinity;
+  return items.filter((i) => {
+    if (kindOf(i) !== 'book' || (tag && !i.tags.includes(tag))) return false;
+    if (date === 'read') return i.status === 'read' && (i.readAt ?? (days > 0 ? -Infinity : 0)) >= since;
+    if (date === 'added') return i.addedAt >= since;
+    return true;
+  });
+}
+
 const authorNames = (item) =>
   String(item.meta?.author ?? '')
     .split(/\s*[,;&]\s*|\s+(?:i|and)\s+/)

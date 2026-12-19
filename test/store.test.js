@@ -696,6 +696,31 @@ test('the books that say most about one’s taste: high ratings first, low ones 
   assert.equal(S.bookWeight(gr), -1);
 });
 
+test('the books recommendations come from: added or read lately, with a tag', () => {
+  const doc = S.emptyDoc();
+  const DAY = 86400000;
+  const now = T0 + 400 * DAY;
+  const old = book(doc, 1, { read: true, rating: 5 }, T0);
+  const added = book(doc, 2, {}, now - 10 * DAY);
+  const read = book(doc, 3, {}, now - 200 * DAY);
+  S.updateItem(doc, read.id, { status: 'read' }, now - 20 * DAY);
+  const tagged = book(doc, 4, { read: true }, now - 50 * DAY);
+  S.updateItem(doc, tagged.id, { tags: ['sf'] }, now - 50 * DAY);
+  S.addItem(doc, { url: 'https://example.com/nowy', tags: ['sf'] }, now - DAY, rnd);
+  // A read book with no date of reading: only "read any time".
+  const undated = book(doc, 5, { read: true }, now - 5 * DAY);
+  doc.items.find((i) => i.id === undated.id).readAt = null;
+  const ids = (f) => S.recommendationBooks(doc.items, f, now).map((i) => i.id);
+  assert.deepEqual(ids(), [old.id, added.id, read.id, tagged.id, undated.id]);
+  assert.deepEqual(ids({ date: 'added', days: 30 }), [added.id, undated.id]);
+  assert.deepEqual(ids({ date: 'read', days: 30 }), [read.id]);
+  assert.deepEqual(ids({ date: 'read', days: 90 }), [read.id, tagged.id]);
+  assert.deepEqual(ids({ date: 'read', days: 0 }), [old.id, read.id, tagged.id, undated.id]);
+  assert.deepEqual(ids({ tag: 'sf' }), [tagged.id]);
+  assert.deepEqual(ids({ date: 'added', days: 30, tag: 'sf' }), []);
+  assert.deepEqual(S.recommendationSeeds(S.recommendationBooks(doc.items, { date: 'read', days: 90 }, now)).map((i) => i.id), [read.id, tagged.id]);
+});
+
 test('the subjects of a book of the list: looked up by title and author, its own work preferred', () => {
   const doc = S.emptyDoc();
   const ol = book(doc, 7, { title: 'Solaris: powieść', author: 'Stanisław Lem, Jan Kowalski' });
