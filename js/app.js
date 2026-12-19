@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '29';
+const VERSION = '30';
 
 const KIND_ONE = {
   article: 'Artykuł',

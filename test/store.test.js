@@ -835,13 +835,15 @@ test('recommendations: ranked by the profile, without books on the list, turned 
           ol(14, 'Niezwyciężony', 'Stanisław Lem', ['Science fiction']),
           ol(15, 'Cyberiada', 'Stanisław Lem', ['Science fiction']),
           ol(16, 'Odrzucona', 'Ktoś', ['Science fiction']),
-          ol(18, 'Statki', 'Ktoś Piąty', ['Space ships']),
+          ol(18, 'Statki', 'Ktoś Piąty', ['Space ships', 'Science fiction']),
+          ol(17, 'Bez tematów', 'Ktoś Czwarty'),
         ],
       }),
     },
     {
       query: { type: 'subject', key: 'planets', value: 'Planets' },
       books: S.parseBooks({ docs: [ol(10, 'Diuna', 'Frank Herbert', ['Science fiction', 'Planets']), ol(17, 'Bez tematów', 'Ktoś Czwarty')] }),
+
     },
   ];
   S.dismissBook(doc, 'https://openlibrary.org/works/OL16W', min(10));
@@ -851,9 +853,9 @@ test('recommendations: ranked by the profile, without books on the list, turned 
   assert.equal(titles.includes('Solaris'), false); // on the list
   assert.equal(titles.includes('Odrzucona'), false); // turned down
   assert.equal(titles.includes('Nudy'), false); // only a disliked subject
-  assert.ok(titles.includes('Bez tematów')); // the subject it was found under counts
+  assert.ok(titles.includes('Bez tematów')); // the subjects it was found under count
   assert.equal(titles.filter((t) => ['Fiasko', 'Niezwyciężony', 'Cyberiada'].includes(t)).length, 2); // two per author
-  assert.ok(titles.indexOf('Kochanie') > titles.indexOf('Diuna'));
+  assert.equal(titles.includes('Kochanie'), false); // one liked subject in common, and a disliked one
   const fiasko = recs[0];
   assert.equal(fiasko.sameAuthor, true);
   assert.deepEqual(fiasko.because, [solaris.id, eden.id]);
@@ -863,7 +865,7 @@ test('recommendations: ranked by the profile, without books on the list, turned 
   assert.equal(diuna.sameAuthor, false);
   assert.deepEqual(diuna.topics, ['Science fiction', 'Planets']);
   assert.deepEqual(S.rankRecommendations(results, profile, doc.items, doc.dismissed, { max: 1 }).length, 1);
-  assert.deepEqual(recs.find((r) => r.book.title === 'Statki').because, [eden.id]);
+  assert.deepEqual(recs.find((r) => r.book.title === 'Statki').because, [eden.id, solaris.id]);
   // Like one book of the list at most perBook times before the others.
   const spread = S.rankRecommendations(results, profile, doc.items, doc.dismissed, { perBook: 1 });
   assert.deepEqual(spread.slice(0, 2).map((r) => r.because[0]), [solaris.id, eden.id]);
@@ -872,6 +874,76 @@ test('recommendations: ranked by the profile, without books on the list, turned 
   const foreign = [{ query: results[0].query, books: [{ ...results[0].books[1], otherLanguage: true }] }];
   assert.equal(S.rankRecommendations(foreign, profile, doc.items, {}, { onlyLanguage: true }).length, 0);
   assert.equal(S.rankRecommendations(foreign, profile, doc.items, {}).length, 1);
+});
+
+// Subjects as Open Library has them (December 2026).
+const OL_SUBJECTS = {
+  wimpy: ['School stories', 'Families', 'Diaries', 'Middle schools', 'Family life', 'Fiction', "Children's stories", 'Schools', 'Friendship', 'Juvenile fiction', 'Comics & Graphic Novels', 'Socialization', 'Interpersonal Relations', 'Child', 'Humorous fiction', 'Friends', 'Family', "Children's fiction", 'Polish language materials', 'Large type books', 'JUVENILE FICTION -- Humorous Stories', 'Humorous stories', 'Translations into Chinese'],
+  bikont: ['Collective memory', 'Jews', 'Diaries', 'Holocaust, Jewish (1939-1945)', 'History', 'Ethnic relations', 'Biography', 'Antisemitism', 'Europe, ethnic relations', 'Jews, poland', 'Poland, history', 'Memory', 'HISTORY / Holocaust', 'HISTORY / Europe / Eastern', 'Holocaust', 'Massakrer'],
+  patria: ['Romance literature', 'Terrorism', 'Fiction', 'Families', 'Victims of terrorism', 'Terrorists', 'Violencia', 'ETA (Organization)', 'Ficción', 'Forgiveness', 'Fiction, war & military', 'Fiction, family life', 'New York Times reviewed', 'Novela'],
+  bergreen: ['Open Library Staff Picks', 'Travel', 'Voyages around the world', 'Nonfiction', 'History', 'Explorers', 'Biography', 'New York Times reviewed', 'Explorers, juvenile literature', 'Voyages and travels, juvenile literature', 'JUVENILE NONFICTION / History / Exploration & Discovery', 'Juvenile literature', 'Portugal, biography'],
+  moonwalking: ['New York Times bestseller', 'Memory', 'memory improvement', 'mnemonics', 'brain training', 'neuroscience', 'psychology', 'personal development', 'Large type books', 'nyt:paperback-nonfiction=2012-03-18', 'New York Times reviewed', 'Self-Improvement', 'Memoir', 'Nonfiction'],
+};
+
+test('children’s books and fiction told from the subjects; catalogue labels are no subjects', () => {
+  assert.equal(S.forChildren(OL_SUBJECTS.wimpy), true);
+  // "Juvenile literature" for an edition for the young: still a book for adults.
+  assert.equal(S.forChildren(OL_SUBJECTS.bergreen), false);
+  assert.equal(S.forChildren(OL_SUBJECTS.bikont), false);
+  assert.equal(S.formOf(OL_SUBJECTS.patria), 'fiction');
+  assert.equal(S.formOf(OL_SUBJECTS.wimpy), 'fiction');
+  assert.equal(S.formOf(OL_SUBJECTS.bikont), 'nonfiction');
+  assert.equal(S.formOf(OL_SUBJECTS.moonwalking), 'nonfiction');
+  assert.equal(S.formOf(['Planets']), '');
+  const keys = S.subjectTerms(OL_SUBJECTS.moonwalking).map((t) => t.key);
+  for (const k of ['new york times bestseller', 'new york times reviewed', 'nonfiction']) assert.equal(keys.includes(k), false, k);
+  const wimpy = S.subjectTerms(OL_SUBJECTS.wimpy).map((t) => t.key);
+  assert.equal(wimpy.some((k) => /translations|language materials|large type/.test(k)), false);
+  assert.ok(S.subjectTerms(['HISTORY / Holocaust']).some((t) => t.key === 'holocaust'));
+  assert.ok(S.termPrior('families') < S.termPrior('holocaust'));
+  // Narrators are not authors.
+  const [foer] = S.parseBooks({ docs: [{ key: '/works/OL15683431W', title: 'Moonwalking with Einstein', author_name: ['Joshua Foer', 'Mike Chamberlain (Narrator) Joshua Foer'] }] });
+  assert.equal(foer.author, 'Joshua Foer');
+});
+
+test('recommendations need subjects that say something: no school diary for a book on a pogrom', () => {
+  const doc = S.emptyDoc();
+  const add = (n, title, author, key, rating) => {
+    const item = book(doc, n, { read: true, rating, title, author });
+    return [item, key];
+  };
+  const seeds = [add(1, 'My z Jedwabnego', 'Anna Bikont', 'bikont', 5), add(2, 'Patria', 'Fernando Aramburu', 'patria', 5), add(3, 'Over the Edge of the World', 'Laurence Bergreen', 'bergreen', 4)];
+  const subjectsById = Object.fromEntries(seeds.map(([i, k]) => [i.id, OL_SUBJECTS[k]]));
+  const profile = S.tasteProfile(doc.items, (i) => subjectsById[i.id]);
+  assert.equal(profile.forChildren, 0);
+  const ol = (n, title, author, subject) => ({ key: `/works/OL${n}W`, title, author_name: [author], subject });
+  const wimpy = ol(20, 'Diary of a Wimpy Kid', 'Jeff Kinney', OL_SUBJECTS.wimpy);
+  const moon = ol(21, 'Moonwalking with Einstein', 'Joshua Foer', OL_SUBJECTS.moonwalking);
+  const neighbours = ol(22, 'Sąsiedzi', 'Jan Tomasz Gross', ['Jews', 'Holocaust, Jewish (1939-1945)', 'Poland, history', 'Antisemitism', 'Massacres']);
+  const saga = ol(23, 'Saga rodu', 'Ktoś', ['Fiction', 'Families', 'Family life', 'Love']);
+  const basque = ol(24, 'Los peces de la amargura', 'Fernando Aramburu', ['Fiction', 'Terrorism', 'Short stories']);
+  const terror = ol(25, 'Powieść o zamachu', 'Ktoś Inny', ['Fiction', 'Terrorism', 'Victims of terrorism', 'Families']);
+  const results = [
+    { query: { type: 'subject', key: 'diaries', value: 'Diaries' }, books: S.parseBooks({ docs: [wimpy, moon, saga] }) },
+    { query: { type: 'subject', key: 'holocaust', value: 'Holocaust' }, books: S.parseBooks({ docs: [neighbours] }) },
+    { query: { type: 'subject', key: 'families', value: 'Families' }, books: S.parseBooks({ docs: [saga, wimpy] }) },
+    { query: { type: 'subject', key: 'terrorism', value: 'Terrorism' }, books: S.parseBooks({ docs: [terror] }) },
+    { query: { type: 'author', key: 'fernando aramburu', value: 'Fernando Aramburu' }, books: S.parseBooks({ docs: [basque] }) },
+  ];
+  const recs = S.rankRecommendations(results, profile, doc.items, {});
+  const titles = recs.map((r) => r.book.title);
+  assert.equal(titles.includes('Diary of a Wimpy Kid'), false); // for children
+  assert.equal(titles.includes('Moonwalking with Einstein'), false); // only "Memory" in common
+  assert.equal(titles.includes('Saga rodu'), false); // only broad subjects
+  assert.deepEqual(recs.find((r) => r.book.title === 'Sąsiedzi').because, [seeds[0][0].id]);
+  assert.deepEqual(recs.find((r) => r.book.title === 'Powieść o zamachu').because, [seeds[1][0].id]);
+  assert.ok(titles.includes('Los peces de la amargura')); // the same author
+  // One who reads books for children gets them.
+  const kid = book(doc, 9, { read: true, rating: 5, title: 'Mikołajek', author: 'René Goscinny' });
+  subjectsById[kid.id] = ["Children's stories", 'Schools', 'Humorous stories', 'Juvenile fiction', 'Diaries', 'Friendship', 'Families'];
+  const withKids = S.tasteProfile(doc.items, (i) => subjectsById[i.id]);
+  assert.ok(withKids.forChildren >= 0.2);
+  assert.ok(S.rankRecommendations(results, withKids, doc.items, {}).some((r) => r.book.title === 'Diary of a Wimpy Kid'));
 });
 
 test('books turned down stay so on every device; taking one back wins when later', () => {

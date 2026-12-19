@@ -657,7 +657,10 @@ export function parseBooks(json, lang = '') {
     const title = shortText(ed.title, 300) || workTitle;
     if (!title) continue;
     seen.add(work);
-    const authors = Array.isArray(d.author_name) ? d.author_name.map((a) => shortText(a, 100)).filter(Boolean) : [];
+    // Narrators, translators and the like are not authors.
+    const authors = Array.isArray(d.author_name)
+      ? [...new Set(d.author_name.map((a) => shortText(a, 100)).filter((a) => a && !/\((narrator|reader|translator|illustrator|editor|foreword|introduction|afterword)/i.test(a)))]
+      : [];
     const book = { url: `${OPEN_LIBRARY}${work}`, title, author: authors.slice(0, 3).join(', ') };
     if (workTitle && workTitle !== title) book.workTitle = workTitle;
     const year = d.first_publish_year;
@@ -758,9 +761,42 @@ const GENERIC_TERMS = new Set([
   'accessible book', 'protected daisy', 'in library', 'large type books', 'lending library', 'open library staff picks',
   'translations into english', 'translations into polish', 'english language', 'fiction in english', 'long now manual for civilization',
   'internet archive wishlist', 'overdrive', 'textbooks', 'readers', 'popular works', 'specimens', 'criticism and interpretation',
-  'history and criticism', 'juvenile literature', 'translations',
+  'history and criticism', 'juvenile literature', 'translations', 'nonfiction', 'non-fiction', 'new york times bestseller',
+  'new york times reviewed', 'bestsellers', 'bestseller', 'open syllabus project', 'official', 'early works to 1800',
+  'large print books', 'juvenile nonfiction', 'juvenile fiction',
 ]);
-const NOT_A_TERM = /^(nyt|award|series|reading level|grade \d)|[:=]|^\d/;
+const NOT_A_TERM = /^(nyt|award|series|reading level|grade \d|translations into|new york times)|language materials$|[:=]|^\d/;
+// Broad subjects that say little on their own: a book about a pogrom and a
+// diary of a schoolboy share "Diaries" and "Families" (folded).
+const WEAK_TERMS = new Set([
+  'families', 'family', 'family life', 'interpersonal relations', 'friendship', 'friends', 'love', 'life', 'women', 'men',
+  'children', 'child', 'youth', 'diaries', 'schools', 'history', 'biography', 'social life and customs', 'manners and customs',
+  'politics and government', 'social conditions', 'civilization', 'correspondence', 'anecdotes', 'humor', 'humorous stories',
+  'description and travel', 'travel', 'memoir', 'psychology', 'philosophy', 'social aspects', 'english', 'american',
+]);
+export const termPrior = (key) => (WEAK_TERMS.has(key) ? 0.3 : 1);
+
+// Books for children or young people: their own catalogue labels, not
+// "Juvenile literature", which Open Library also gives books for adults
+// with an edition for the young.
+const FOR_CHILDREN = /juvenile fiction|children'?s (stories|fiction|books|literature|poetry)|picture books|young adult (fiction|literature)|board books|stories in rhyme|nursery rhymes|dla dzieci|dla mlodziezy|kinderbuch|jeunesse|literatura infantil|literatura juvenil/;
+export const forChildren = (subjects) => (Array.isArray(subjects) ? subjects : []).some((s) => typeof s === 'string' && FOR_CHILDREN.test(fold(s)));
+
+// Fiction or not, from the subjects: 'fiction', 'nonfiction', or '' when
+// they say too little.
+const FICTION = /\bfiction\b|\bficcion\b|\bnovela\b|\bnovels?\b|\bpowiesc|\bshort stories\b|\bopowiadania\b|\bfantasy\b/;
+const NONFICTION = /\bnon-?fiction\b/;
+export function formOf(subjects) {
+  let fiction = 0;
+  let non = 0;
+  for (const s of Array.isArray(subjects) ? subjects : []) {
+    const f = fold(s);
+    if (NONFICTION.test(f)) non += 1;
+    else if (FICTION.test(f)) fiction += 1;
+  }
+  if (fiction > non) return 'fiction';
+  return non || subjectTerms(subjects).length >= 3 ? 'nonfiction' : '';
+}
 // "Lem, Stanisław, 1921-2006": a person, not a subject.
 const PERSON_SUBJECT = /,\s*(\d{4}-(\d{4})?|-\d{4})\.?$/;
 
@@ -772,7 +808,7 @@ export function subjectTerms(subjects) {
   const seen = new Set();
   for (const subject of Array.isArray(subjects) ? subjects : []) {
     if (typeof subject !== 'string' || /^[a-z_]+:/i.test(subject.trim()) || PERSON_SUBJECT.test(subject.trim())) continue;
-    for (const part of subject.split(/\s*(?:--|[,;()[\]])\s*/)) {
+    for (const part of subject.split(/\s*(?:--|[,;()[\]]|\s\/\s)\s*/)) {
       const label = part.replace(/\s+/g, ' ').trim().replace(/\.$/, '');
       const key = fold(label).replace(/[^\p{L}\p{N}&' -]+/gu, ' ').replace(/\s+/g, ' ').trim();
       if (key.length < 3 || GENERIC_TERMS.has(key) || NOT_A_TERM.test(key) || seen.has(key)) continue;
@@ -870,6 +906,8 @@ export function tasteProfile(items, subjectsOf, weightOf = bookWeight) {
   const terms = new Map();
   const authors = new Map();
   const books = new Map();
+  let young = 0;
+  let known = 0;
   const add = (map, key, label, id, w) => {
     const entry = map.get(key) ?? { key, label, weight: 0, books: [] };
     entry.weight += w;
@@ -880,15 +918,22 @@ export function tasteProfile(items, subjectsOf, weightOf = bookWeight) {
     if (kindOf(item) !== 'book') continue;
     const w = weightOf(item);
     if (!w) continue;
-    const found = subjectTerms(subjectsOf(item) ?? []);
+    const subjects = subjectsOf(item) ?? [];
+    const found = subjectTerms(subjects);
     // A book counts as much whatever the number of its subjects: a well
-    // catalogued one does not outweigh the others.
-    for (const t of found) add(terms, t.key, t.label, item.id, w / Math.max(found.length, 3));
+    // catalogued one does not outweigh the others. Broad subjects less.
+    for (const t of found) add(terms, t.key, t.label, item.id, (w * termPrior(t.key)) / Math.max(found.length, 3));
     for (const name of authorNames(item)) add(authors, fold(name), name, item.id, w);
-    books.set(item.id, { key: item.id, weight: w, terms: found.map((t) => t.key) });
+    const forYoung = forChildren(subjects);
+    if (w > 0 && subjects.length) {
+      known += w;
+      if (forYoung) young += w;
+    }
+    books.set(item.id, { key: item.id, weight: w, terms: found.map((t) => t.key), form: formOf(subjects), forChildren: forYoung });
   }
   for (const map of [terms, authors]) for (const e of map.values()) e.books.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-  return { terms, authors, books };
+  // forChildren: the share of the liked books that are for children.
+  return { terms, authors, books, forChildren: known ? young / known : 0 };
 }
 
 // The first `fixed` of the ranked entries, then a draw weighted by weight
@@ -954,7 +999,12 @@ export function recommendationUrl(query, { lang = '', limit = 30 } = {}) {
 // list before the others get their turn. Each comes with why: because (ids
 // of the books of the list it is most like: by the same author, then
 // sharing most subjects), topics (subjects shared, the strongest first) and
-// sameAuthor. results: [{ query, books }], books as from parseBooks.
+// sameAuthor. A book needs two subjects in common, one that says something:
+// not a broad one, nor one the answers of 3/4 of the searches have. Subjects
+// weigh less the more searches bring them (in q of Q: log((Q+1)/q) /
+// log(Q+1)), and fiction matches fiction, the rest the rest (otherwise 0.3). Books for children only for those who read them, or
+// by an author one likes. results: [{ query, books }], books as from
+// parseBooks.
 export function rankRecommendations(results, profile, items, dismissed = {}, { max = RECOMMENDATIONS, perAuthor = 2, perBook = 3, onlyLanguage = false } = {}) {
   const top = (map) => Math.max(0, ...[...map.values()].map((e) => e.weight)) || 1;
   const maxTerm = top(profile.terms);
@@ -971,33 +1021,64 @@ export function rankRecommendations(results, profile, items, dismissed = {}, { m
       } else found.set(key, { book, queries: [query] });
     }
   }
+  // In how many of the searches' answers each subject is.
+  const inSearches = new Map();
+  let searches = 0;
+  for (const { books } of results) {
+    if (!Array.isArray(books) || !books.length) continue;
+    searches += 1;
+    const keys = new Set(books.flatMap((b) => subjectTerms(b.subjects).map((t) => t.key)));
+    for (const k of keys) inSearches.set(k, (inSearches.get(k) ?? 0) + 1);
+  }
+  const specific = (key) => (searches < 3 ? 1 : Math.log((searches + 1) / Math.max(1, inSearches.get(key) ?? 1)) / Math.log(searches + 1));
+  const everywhere = (key) => searches >= 3 && (inSearches.get(key) ?? 0) >= 0.75 * searches;
   const out = [];
   for (const { book, queries } of found.values()) {
     if (bookOnList(items, book)) continue;
     let terms = subjectTerms(book.subjects);
     if (!terms.length) terms = queries.filter((q) => q.type === 'subject').map((q) => ({ key: q.key, label: q.value }));
-    const shared = terms.map((t) => profile.terms.get(t.key)).filter(Boolean);
-    const subjectScore = shared.reduce((sum, t) => sum + Math.max(-1, t.weight / maxTerm), 0) / Math.sqrt(Math.max(terms.length, 3));
     const author = String(book.author ?? '')
       .split(', ')
       .map((a) => profile.authors.get(fold(a.trim())))
       .find(Boolean);
+    const sameAuthor = author?.weight > 0;
+    if (!sameAuthor && forChildren(book.subjects) && !(profile.forChildren >= 0.2)) continue;
+    const form = formOf(book.subjects);
+    const fits = (id) => {
+      const f = profile.books?.get(id)?.form;
+      return !form || !f || f === form ? 1 : 0.3;
+    };
+    const shared = [];
+    const like = new Map();
+    let telling = false;
+    let common = 0;
+    for (const t of terms) {
+      const p = profile.terms.get(t.key);
+      if (!p) continue;
+      const s = specific(t.key);
+      const liked = p.books.reduce((sum, [, w]) => sum + w, 0);
+      const weight = (p.books.reduce((sum, [id, w]) => sum + w * fits(id), 0) + (p.weight - liked)) * s;
+      shared.push({ ...p, weight });
+      if (weight <= 0) continue;
+      common += 1;
+      for (const [id, w] of p.books) like.set(id, (like.get(id) ?? 0) + w * fits(id) * s);
+      if (termPrior(t.key) === 1 && !everywhere(t.key) && p.books.some(([id]) => fits(id) === 1)) telling = true;
+    }
+    if (!sameAuthor && !(telling && common >= 2)) continue;
+    const subjectScore = shared.reduce((sum, t) => sum + Math.max(-1, t.weight / maxTerm), 0) / Math.sqrt(Math.max(terms.length, 3));
     const authorScore = author ? 0.5 * Math.max(-1, Math.min(1, author.weight / maxAuthor)) : 0;
     if (subjectScore + authorScore <= 0) continue;
     const readers = (book.readers ?? 0) + (book.ratings?.count ?? 0);
     const quality = book.ratings?.count >= 5 ? 0.15 * (book.ratings.average - 3.5) : 0;
     const score = subjectScore + authorScore + 0.25 * (queries.length - 1) + 0.1 * Math.log10(1 + readers) + quality;
     const topics = shared.filter((t) => t.weight > 0).sort(byWeight);
-    const like = new Map();
-    for (const t of topics) for (const [id, w] of t.books) like.set(id, (like.get(id) ?? 0) + w);
     // Books by the same author before any other.
     if (author?.weight > 0) for (const [id, w] of author.books) like.set(id, (like.get(id) ?? 0) + 1000 * w);
-    const because = [...like]
-      .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
-      .slice(0, 2)
-      .map(([id]) => id);
+    // A second book only when it is about as alike as the first.
+    const alike = [...like].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+    const because = alike.filter(([, w], i) => i === 0 || (i === 1 && w >= alike[0][1] / 2)).map(([id]) => id);
     const { otherLanguage, readers: _r, ratings: _q, ...kept } = book;
-    out.push({ book: kept, score: Math.round(score * 1000) / 1000, because, topics: topics.slice(0, 3).map((t) => t.label), sameAuthor: author?.weight > 0 });
+    out.push({ book: kept, score: Math.round(score * 1000) / 1000, because, topics: topics.slice(0, 3).map((t) => t.label), sameAuthor });
   }
   out.sort((a, b) => b.score - a.score || (a.book.url < b.book.url ? -1 : 1));
   const perName = new Map();
