@@ -7,6 +7,7 @@ import {
   fileWebUrl,
   fromBase64,
   gitHubRemote,
+  llmLogPath,
   parsePerson,
   parseRepo,
   SyncError,
@@ -116,6 +117,10 @@ test('the GitHub remote: errors by status, private repositories only, pushes wit
   assert.equal(body.sha, 'old');
   assert.equal(JSON.parse(fromBase64(body.content)).doczytania, 1);
   assert.equal(calls.at(-1).options.headers.Authorization, 'Bearer t');
+});
+
+test('records of the language model: one file a request, outside the folder the Action reads', () => {
+  assert.equal(llmLogPath('grzegorz-chrupała', Date.UTC(2026, 11, 19, 17, 31, 20, 754)), 'grzegorz-chrupała/doczytania-llm/2026-12-19T17-31-20-754Z.json');
 });
 
 test('PDF files: paths, upload as base64, a file already there counts as sent, texts read raw', async () => {

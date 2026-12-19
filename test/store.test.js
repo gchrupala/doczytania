@@ -1052,6 +1052,9 @@ test('the request: numbered books, structured answer; Anthropic with fallbacks w
   assert.deepEqual(mistral.body.response_format.json_schema.schema, body.output_config.format.schema);
   assert.equal(mistral.body.messages[0].content, S.llmRequest(books, { model: 'claude-opus-5-5', lang: 'pl' }).body.messages[0].content);
   assert.equal('fallbacks' in mistral.body || 'output_config' in mistral.body, false);
+  assert.equal(mistral.body.max_tokens, 4000);
+  // The book most like it: one number, which cannot go on and on.
+  assert.deepEqual(body.output_config.format.schema.properties.books.items.properties.like, { type: 'integer' });
 });
 
 test('the answer: books with the books of the list they are like, or what went wrong, from either provider', () => {
@@ -1101,6 +1104,13 @@ test('the answer: books with the books of the list they are like, or what went w
   assert.equal(m.cost, (1000 * 0.7 + 2000 * 2.1) / 1e6);
   assert.deepEqual(S.parseLlmAnswer(mistral([{ type: 'text', text: JSON.stringify({ books: BOOKS }) }]), books, 'mistral-small-latest').recs, RECS);
   assert.deepEqual(S.parseLlmAnswer(mistral('{"books": [{"tit', 'length'), books), { error: 'long' });
+  // Cut short (a model can go on writing to the limit): its whole books.
+  const cutShort = `{"books":[${JSON.stringify({ title: 'Strach } ]', author: 'Jan Tomasz Gross', why: 'Ten sam "autor".', like: 1 })},{"title":"Fiasko","author":"Stanisław Lem","why":"x","like":[1,2,3,4,5,6,7`;
+  const cut = S.parseLlmAnswer(mistral(cutShort, 'length'), books, 'mistral-large-latest');
+  assert.equal(cut.cut, true);
+  assert.deepEqual(cut.recs, [{ title: 'Strach } ]', author: 'Jan Tomasz Gross', why: 'Ten sam "autor".', because: [a.id] }]);
+  assert.equal(m.cut, false);
+  assert.deepEqual(S.salvageBooks('no books here'), null);
   assert.deepEqual(S.parseLlmAnswer(mistral('Oto książki:'), books), { error: 'format' });
 });
 
@@ -1146,4 +1156,25 @@ test('a recommended book is looked up in Open Library and must be the same book'
   assert.equal(S.matchBook(longer, { title: 'The Emperor of All Maladies', author: 'Siddhartha Mukherjee' })?.url, 'https://openlibrary.org/works/OL3W');
   assert.equal(S.matchBook(longer, { title: 'Emperor', author: 'Siddhartha Mukherjee' })?.url, 'https://openlibrary.org/works/OL3W');
   assert.equal(S.matchBook(longer, { title: 'The Gene', author: 'Siddhartha Mukherjee' }), null);
+});
+
+test('what is kept of a request to the language model: never its headers, which carry the key', () => {
+  const doc = S.emptyDoc();
+  const books = [book(doc, 1, { read: true, rating: 5, title: 'Solaris' })];
+  const request = S.llmRequest(books, { model: 'mistral-large-latest', key: MISTRAL_KEY });
+  const entry = S.llmLogEntry({
+    at: Date.UTC(2026, 11, 19, 17, 31, 20, 754),
+    app: '35',
+    model: 'mistral-large-latest',
+    request,
+    answer: { choices: [] },
+    took: [12000, 3000],
+    books: [{ title: 'Fiasko', author: 'Stanisław Lem', outcome: 'shown' }],
+  });
+  assert.equal(entry.at, '2026-12-19T17:31:20.754Z');
+  assert.equal(entry.provider, 'mistral');
+  assert.deepEqual(Object.keys(entry.request), ['url', 'body']);
+  assert.equal(entry.request.body.model, 'mistral-large-latest');
+  assert.equal(JSON.stringify(entry).includes(MISTRAL_KEY), false);
+  assert.equal(entry.error, null);
 });

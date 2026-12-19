@@ -58,6 +58,10 @@ export const syncPath = (person) => `${person}/${SYNC_FILE}`;
 // A PDF sent from the app (ext 'pdf') or its text from the Action ('md').
 export const filePath = (person, id, ext) => `${person}/doczytania/${id}.${ext}`;
 
+// The record of one request to a language model (S.llmLogEntry), named by
+// the time it was made; outside doczytania/, which the Action reads.
+export const llmLogPath = (person, at) => `${person}/doczytania-llm/${new Date(at).toISOString().replace(/[:.]/g, '-')}.json`;
+
 // A path in the repository, for an address: each part encoded.
 const encodePath = (path) => path.split('/').map(encodeURIComponent).join('/');
 

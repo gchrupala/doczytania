@@ -9,6 +9,7 @@ import {
   fileWebUrl,
   gitBlobSha,
   gitHubRemote,
+  llmLogPath,
   parsePerson,
   parseRepo,
   publishShelves,
@@ -18,7 +19,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '34';
+const VERSION = '36';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -759,7 +760,9 @@ async function llmFetch(url, { method = 'GET', headers = {}, body, signal } = {}
     } catch {
       // Not JSON: the status tells.
     }
-    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { kind: S.llmErrorKind(res.status, json), detail: S.llmErrorMessage(json) });
+    if (!res.ok) {
+      throw Object.assign(new Error(`HTTP ${res.status}`), { kind: S.llmErrorKind(res.status, json), detail: S.llmErrorMessage(json), status: res.status, answer: json });
+    }
     return json;
   } finally {
     clearTimeout(timer);
@@ -1025,37 +1028,87 @@ async function openLibraryRecs({ seedId, lang, signal, set }) {
 async function llmRecs({ seedId, lang, signal, set, before }) {
   const books = S.llmBooks(seedId ? doc.items : recsPool(), { seedId });
   if (!books.length) return { state: 'private' };
-  const { url, headers, body } = S.llmRequest(books, { model: llm.model, key: llm.key, lang, seed: Boolean(seedId), exclude: before });
-  const answer = S.parseLlmAnswer(await llmFetch(url, { method: 'POST', headers, body, signal }), books, llm.model);
-  if (answer.error) throw Object.assign(new Error(answer.error), { kind: answer.error });
+  const request = S.llmRequest(books, { model: llm.model, key: llm.key, lang, seed: Boolean(seedId), exclude: before });
+  const started = Date.now();
+  const log = { at: started, app: VERSION, model: llm.model, lang, seed: Boolean(seedId), request };
+  let json;
+  try {
+    json = await llmFetch(request.url, { method: 'POST', headers: request.headers, body: request.body, signal });
+  } catch (e) {
+    if (!signal.aborted) keepLlmLog({ ...log, answer: e.answer ?? null, error: { kind: e.kind ?? 'net', status: e.status ?? null }, took: [Date.now() - started, 0] });
+    throw e;
+  }
+  const answered = Date.now();
+  log.answer = json;
+  const answer = S.parseLlmAnswer(json, books, llm.model);
+  if (answer.error) {
+    keepLlmLog({ ...log, error: { kind: answer.error }, took: [answered - started, 0] });
+    throw Object.assign(new Error(answer.error), { kind: answer.error });
+  }
+  // What became of each book named, for the record.
+  const fate = answer.recs.map((rec) => ({ title: rec.title, author: rec.author, outcome: 'onList', found: null }));
+  // Books the model named under the title they have on the list need no
+  // looking up.
+  const recs = answer.recs.map((rec, n) => [rec, n]).filter(([rec]) => !S.bookOnList(doc.items, { url: '', title: rec.title, author: rec.author }));
   const found = [];
   let done = 0;
   let failed = 0;
   let unknown = 0;
-  let onList = 0;
-  set({ progress: 'Sprawdzam polecone książki w Open Library…' });
-  await inPool(
-    answer.recs.map((rec, n) => [rec, n]),
-    LOOKUPS_AT_ONCE,
-    async ([rec, n]) => {
-      const url = S.bookLookupUrl(rec, { lang });
-      try {
-        const book = url ? S.matchBook(S.parseBooks(await getJson(url, signal, !lang), lang), rec) : null;
-        if (!book) unknown += 1;
-        else if (S.bookOnList(doc.items, book) || S.isDismissed(doc, book.url)) onList += 1;
-        else found[n] = { book, because: rec.because, why: rec.why, topics: [], sameAuthor: false };
-      } catch (e) {
-        if (signal.aborted) throw e;
-        failed += 1;
+  let onList = answer.recs.length - recs.length;
+  // The books found so far, in the model's order, each once.
+  const shown = () => {
+    const seen = new Set();
+    return found.filter((r) => r && !seen.has(r.book.url) && seen.add(r.book.url));
+  };
+  set({ progress: `Sprawdzam polecone książki w Open Library… 0 z ${recs.length}` });
+  await inPool(recs, LOOKUPS_AT_ONCE, async ([rec, n]) => {
+    const url = S.bookLookupUrl(rec, { lang });
+    try {
+      const book = url ? S.matchBook(S.parseBooks(await getJson(url, signal, !lang), lang), rec) : null;
+      if (book) fate[n].found = { url: book.url, title: book.title, author: book.author };
+      if (!book) {
+        unknown += 1;
+        fate[n].outcome = 'unknown';
+      } else if (S.bookOnList(doc.items, book) || S.isDismissed(doc, book.url)) onList += 1;
+      else {
+        found[n] = { book, because: rec.because, why: rec.why, topics: [], sameAuthor: false };
+        fate[n].outcome = 'shown';
       }
-      done += 1;
-      set({ progress: `Sprawdzam polecone książki w Open Library… ${done} z ${answer.recs.length}` });
-    },
-  );
-  if (answer.recs.length && failed === answer.recs.length) throw new Error('no answers');
-  const seen = new Set();
-  const results = found.filter((r) => r && !seen.has(r.book.url) && seen.add(r.book.url));
-  return { results, model: answer.model, cost: answer.cost, asked: answer.recs.length, onList, unknown: unknown + failed };
+    } catch (e) {
+      if (signal.aborted) throw e;
+      failed += 1;
+      fate[n].outcome = 'failed';
+    }
+    done += 1;
+    // Shown as they come.
+    set({ progress: `Sprawdzam polecone książki w Open Library… ${done} z ${recs.length}`, results: shown() });
+  });
+  const took = [answered - started, Date.now() - answered];
+  keepLlmLog({ ...log, took, books: fate });
+  if (recs.length && failed === recs.length) throw new Error('no answers');
+  return {
+    results: shown(),
+    model: answer.model,
+    cost: answer.cost,
+    cut: answer.cut,
+    asked: answer.recs.length,
+    onList,
+    unknown: unknown + failed,
+    took,
+  };
+}
+
+// The record of a request to the language model goes to the data
+// repository, <person>/doczytania-llm/, when sync is on; without its key
+// (S.llmLogEntry). A record only: a failure is not reported.
+function keepLlmLog(fields) {
+  const config = syncConfig;
+  if (!config) return;
+  const entry = S.llmLogEntry(fields);
+  const bytes = new TextEncoder().encode(`${JSON.stringify(entry, null, 1)}\n`);
+  remoteFor(config)
+    .putFile(llmLogPath(config.person, fields.at), bytes, `Doczytania: ${S.llmModel(fields.model).name}`)
+    .catch(() => {});
 }
 
 function recsView() {
@@ -1134,7 +1187,11 @@ function recsView() {
     body = `<div class="row">${find('Znajdź książki dla mnie', true)}</div>
       <p class="field-note">${note}</p>`;
   } else if (r.state === 'loading') {
-    body = `<p class="book-state" role="status">${esc(r.progress)}</p>`;
+    // Books from the language model show while the rest are looked up.
+    const shown = (r.results ?? []).map((rec, index) => [rec, index]).filter(([rec]) => !S.isDismissed(doc, rec.book.url));
+    body = `<p class="book-state" role="status">${esc(r.progress)}</p>${
+      shown.length ? `<ul class="items recs">${shown.map(([rec, index]) => recView(rec, index, !seed)).join('')}</ul>` : ''
+    }`;
   } else if (r.state === 'llm-error') {
     const fix = ['key', 'access', 'credit'].includes(r.kind)
       ? '<button type="button" class="link" data-action="settings">Ustawienia</button>'
@@ -1177,11 +1234,14 @@ const llmProviderOf = (id) => S.LLM_PROVIDERS[S.LLM_MODELS.find((m) => m.id === 
 // and what of its answer is not shown.
 function llmNote(r) {
   const cost = Number.isFinite(r.cost) ? `, koszt ${usd(r.cost)}` : '';
+  const seconds = (ms) => `${Math.max(1, Math.round(ms / 1000))} s`;
+  const took = Array.isArray(r.took) ? ` (model ${seconds(r.took[0])}, Open Library ${seconds(r.took[1])})` : '';
   const left = [
     r.onList ? `${SKIN ? 'na półce' : 'na liście'} albo odrzucone: ${r.onList}` : '',
     r.unknown ? `nieznalezione w Open Library${r.lang ? ' w tym języku' : ''}: ${r.unknown}` : '',
   ].filter(Boolean);
-  return `${esc(llmModelName(r.model))}, ${esc(ago(r.at))}${cost}. ${llmProviderOf(r.model).model} polecił ${countText(r.asked, 'book')}${left.length ? `; ${left.join('; ')}` : ''}. „Szukaj innych” pomija to, co już polecił.`;
+  const cut = r.cut ? ' Odpowiedź modelu była ucięta: są książki, które zdążył opisać.' : '';
+  return `${esc(llmModelName(r.model))}, ${esc(ago(r.at))}${took}${cost}. ${llmProviderOf(r.model).model} polecił ${countText(r.asked, 'book')}${left.length ? `; ${left.join('; ')}` : ''}.${cut} „Szukaj innych” pomija to, co już polecił.`;
 }
 
 // A title without its subtitle, at most about 50 characters.
@@ -1468,7 +1528,7 @@ function llmSection() {
       .join('');
   const head = `<h2>Model językowy</h2>
       <p>Polecane książki może dobierać też model językowy z Twoim kluczem API: Mistral (Mistral AI) albo Claude (Anthropic). Lepiej niż tematy z Open Library rozumie, co łączy książki. Każde szukanie kosztuje: z Mistralem i Claude Haiku zwykle ułamek centa, z Claude Opus kilka centów; koszt widać pod wynikami.</p>`;
-  const note = `<p class="field-note">Klucz zostaje na tym urządzeniu: nie trafia do danych, kopii ani synchronizacji. Ustaw na koncie u dostawcy limit wydatków. Do dostawcy trafiają tylko tytuły, autorzy, oceny i stan wybranych książek, bez notatek i bez książek z tagiem #prywatne, i dopiero po naciśnięciu „Znajdź”.</p>`;
+  const note = `<p class="field-note">Klucz zostaje na tym urządzeniu: nie trafia do danych, kopii ani synchronizacji. Ustaw na koncie u dostawcy limit wydatków. Do dostawcy trafiają tylko tytuły, autorzy, oceny i stan wybranych książek, bez notatek i bez książek z tagiem #prywatne, i dopiero po naciśnięciu „Znajdź”. Przy włączonej synchronizacji każde zapytanie i odpowiedź modelu (bez klucza) zapisują się w repozytorium z danymi, w folderze <code>${esc(syncConfig?.person ?? 'osoba')}/doczytania-llm/</code>.</p>`;
   if (llm) {
     return `<section>${head}
       <div class="edit llm-edit">

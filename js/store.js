@@ -1150,7 +1150,7 @@ export const llmModels = (provider) => LLM_MODELS.filter((m) => m.provider === p
 export const llmModel = (id) => LLM_MODELS.find((m) => m.id === id) ?? LLM_MODELS[0];
 const ANTHROPIC_VERSION = '2026-10-21';
 const LLM_BOOKS = 150; // at most, in a request
-const LLM_RECS = 15; // asked for
+const LLM_RECS = 12; // asked for
 const LLM_EXCLUDED = 40; // titles recommended before, at most
 
 // The provider, key and model kept on the device, or null without a key.
@@ -1217,7 +1217,8 @@ const LLM_SCHEMA = {
           title: { type: 'string' },
           author: { type: 'string' },
           why: { type: 'string' },
-          like: { type: 'array', items: { type: 'integer' } },
+          // One number: a list of them could go on and on under a schema.
+          like: { type: 'integer' },
         },
         required: ['title', 'author', 'why', 'like'],
         additionalProperties: false,
@@ -1264,7 +1265,7 @@ export function llmPrompt(books, { lang = '', seed = false, exclude = [], count 
     `Recommend ${count} books ${seed ? 'like it' : 'this reader is likely to enjoy'}.`,
     ...rules.map((r) => `- ${r}`),
     '',
-    "For each book give: title; author; why: one sentence in Polish, at most 25 words, on what links it to the reader's books (do not repeat its title); like: the numbers of the 1 to 3 books of the list it is most like.",
+    "For each book give: title; author; why: one sentence in Polish, at most 25 words, on what links it to the reader's books (do not repeat its title); like: the number of the book of the list it is most like. Compact JSON, without blank space between its parts.",
   ].join('\n');
 }
 
@@ -1280,7 +1281,7 @@ export function llmRequest(books, { model, key = '', ...options } = {}) {
       headers,
       body: {
         model: m.id,
-        max_tokens: 6000,
+        max_tokens: 4000,
         response_format: { type: 'json_schema', json_schema: { name: 'books', schema: LLM_SCHEMA, strict: true } },
         messages: [{ role: 'user', content }],
       },
@@ -1340,19 +1341,58 @@ function answerText(json) {
   return { text, stop: json.stop_reason === 'refusal' ? 'refusal' : json.stop_reason === 'max_tokens' ? 'long' : '' };
 }
 
+// The whole objects of the "books" array of an answer cut short, in their
+// order; null without such an array.
+export function salvageBooks(text) {
+  const at = text.indexOf('"books"');
+  const start = at < 0 ? -1 : text.indexOf('[', at);
+  if (start < 0) return null;
+  const out = [];
+  let depth = 0;
+  let from = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = start + 1; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{') {
+      if (depth === 0) from = i;
+      depth += 1;
+    } else if (c === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          out.push(JSON.parse(text.slice(from, i + 1)));
+        } catch {
+          // Not whole after all.
+        }
+      }
+    } else if (c === ']' && depth === 0) break;
+  }
+  return out;
+}
+
 // The books of an answer to llmRequest: { recs: [{ title, author, why,
-// because }], model, cost }, because the ids of the books of the list it is
-// most like; or { error } ('refusal', 'long', 'format'). asked: the model
-// asked.
+// because }], model, cost, cut }, because the ids of the books of the list it
+// is most like, cut when the answer was cut short (its whole books kept); or
+// { error } ('refusal', 'long', 'format'). asked: the model asked.
 export function parseLlmAnswer(json, books, asked = '') {
   if (!isObj(json)) return { error: 'format' };
   const { text, stop } = answerText(json);
   if (stop === 'refusal') return { error: 'refusal' };
   let data = null;
+  let cut = false;
   try {
     data = JSON.parse(text);
   } catch {
-    return { error: stop || 'format' };
+    const whole = salvageBooks(text);
+    if (!whole?.length) return { error: stop || 'format' };
+    data = { books: whole };
+    cut = true;
   }
   if (!isObj(data) || !Array.isArray(data.books)) return { error: 'format' };
   const recs = [];
@@ -1362,7 +1402,7 @@ export function parseLlmAnswer(json, books, asked = '') {
     const key = mainTitle(title);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    const like = Array.isArray(x.like) ? x.like.filter((n) => Number.isInteger(n) && n >= 1 && n <= books.length) : [];
+    const like = (Array.isArray(x.like) ? x.like : [x.like]).filter((n) => Number.isInteger(n) && n >= 1 && n <= books.length);
     recs.push({
       title,
       author: shortText(x.author, 150),
@@ -1371,7 +1411,31 @@ export function parseLlmAnswer(json, books, asked = '') {
     });
   }
   const model = answeredBy(json, asked)?.id ?? shortText(json.model, 100);
-  return { recs: recs.slice(0, RECOMMENDATIONS), model, cost: llmCost(json, asked) };
+  return { recs: recs.slice(0, RECOMMENDATIONS), model, cost: llmCost(json, asked), cut };
+}
+
+// What is kept of one request to the language model, to check later how
+// it went: the address and body of the request (the books and the prompt;
+// not its headers, which carry the key), the answer as it came or the
+// error, how long the model and the lookups took (ms) and what became of
+// each book named ({ title, author, outcome: 'shown', 'onList', 'unknown'
+// or 'failed', found: the book in Open Library }).
+export function llmLogEntry({ at, app = '', model, lang = '', seed = false, request, answer = null, error = null, took = null, books = [] }) {
+  const m = llmModel(model);
+  return {
+    doczytaniaLlm: 1,
+    at: new Date(at).toISOString(),
+    app,
+    provider: m.provider,
+    model: m.id,
+    lang,
+    seed,
+    request: { url: request?.url ?? '', body: request?.body ?? null },
+    answer,
+    error,
+    took,
+    books,
+  };
 }
 
 // The message of an error answer of either provider, or ''.
