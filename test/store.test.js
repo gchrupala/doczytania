@@ -968,13 +968,32 @@ test('books turned down stay so on every device; taking one back wins when later
 
 // ---------- recommendations by a language model ----------
 
-test('the key and model for the language model: a key as pasted, a known model', () => {
+const KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz_0123456789';
+const MISTRAL_KEY = 'test-key-not-a-real-one-000';
+
+test('the provider, key and model for the language model: a key as pasted, a model of the provider', () => {
   assert.equal(S.parseLlmConfig(null), null);
   assert.equal(S.parseLlmConfig({ key: 'za krótki' }), null);
   assert.equal(S.parseLlmConfig({ key: 'sk-ant api03 with spaces in it' }), null);
-  const key = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz_0123456789';
-  assert.deepEqual(S.parseLlmConfig({ key: ` ${key} `, model: 'gpt' }), { key, model: 'claude-opus-5-5' });
-  assert.deepEqual(S.parseLlmConfig({ key, model: 'claude-haiku-5-5' }), { key, model: 'claude-haiku-5-5' });
+  // Kept before Mistral came: Anthropic.
+  assert.deepEqual(S.parseLlmConfig({ key: ` ${KEY} `, model: 'gpt' }), { provider: 'anthropic', key: KEY, model: 'claude-opus-5-5' });
+  assert.deepEqual(S.parseLlmConfig({ key: KEY, model: 'claude-haiku-5-5' }), { provider: 'anthropic', key: KEY, model: 'claude-haiku-5-5' });
+  assert.deepEqual(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY }), { provider: 'mistral', key: MISTRAL_KEY, model: 'mistral-large-latest' });
+  assert.deepEqual(S.parseLlmConfig({ provider: 'mistral', key: MISTRAL_KEY, model: 'claude-opus-5-5' }).model, 'mistral-large-latest');
+  assert.equal(S.parseLlmConfig({ provider: 'toString', key: KEY }).provider, 'anthropic');
+});
+
+test('a key is checked by listing the models; the model chosen must be among them', () => {
+  assert.deepEqual(S.llmKeyCheck('mistral', MISTRAL_KEY), { url: 'https://api.mistral.ai/v1/models', headers: { authorization: `Bearer ${MISTRAL_KEY}` } });
+  const anthropic = S.llmKeyCheck('anthropic', KEY);
+  assert.equal(anthropic.url, 'https://api.anthropic.com/v1/models?limit=1');
+  assert.equal(anthropic.headers['x-api-key'], KEY);
+  assert.equal('anthropic-beta' in anthropic.headers, false);
+  const list = { object: 'list', data: [{ id: 'mistral-large-2512', aliases: ['mistral-large-latest'] }, { id: 'mistral-small-latest' }] };
+  assert.equal(S.llmHasModel(list, 'mistral-large-latest'), true);
+  assert.equal(S.llmHasModel(list, 'mistral-small-latest'), true);
+  assert.equal(S.llmHasModel(list, 'mistral-tiny-latest'), false);
+  assert.equal(S.llmHasModel({ data: [{ id: 'claude-opus-5-5' }] }, 'claude-haiku-5-5'), true);
 });
 
 test('the books the language model hears of: no private ones, rated first, at most max', () => {
@@ -992,17 +1011,19 @@ test('the books the language model hears of: no private ones, rated first, at mo
   assert.deepEqual(S.llmBooks(doc.items, { seedId: secret.id }).map((i) => i.id), [secret.id]);
 });
 
-test('the request to the language model: numbered books, structured answer, fallbacks where there are any', () => {
+test('the request: numbered books, structured answer; Anthropic with fallbacks where there are any, Mistral with a JSON schema', () => {
   const doc = S.emptyDoc();
   const five = book(doc, 1, { read: true, rating: 5, title: 'Sąsiedzi', author: 'Jan Tomasz Gross' });
-  const unread = book(doc, 2, { title: 'Solaris' });
+  book(doc, 2, { title: 'Solaris' });
   S.updateItem(doc, five.id, { note: 'moja notatka, nie dla modelu' }, min(3));
   const books = S.llmBooks(doc.items);
-  const { headers, body } = S.llmRequest(books, { model: 'claude-opus-5-5', lang: 'pl', exclude: ['Strach', 'Strach', ''] });
+  const { url, headers, body } = S.llmRequest(books, { model: 'claude-opus-5-5', key: KEY, lang: 'pl', exclude: ['Strach', 'Strach', ''] });
+  assert.equal(url, 'https://api.anthropic.com/v1/messages');
+  assert.equal(headers['x-api-key'], KEY);
+  assert.equal(headers['anthropic-version'], '2026-10-21');
   assert.equal(headers['anthropic-dangerous-direct-browser-access'], 'true');
   assert.equal(headers['anthropic-beta'], 'server-side-fallback-2026-07-01');
   assert.equal(headers['content-type'], 'application/json');
-  assert.equal('x-api-key' in headers, false);
   assert.equal(body.model, 'claude-opus-5-5');
   assert.equal(body.fallbacks, 'default');
   assert.equal(body.output_config.effort, 'medium');
@@ -1015,57 +1036,88 @@ test('the request to the language model: numbered books, structured answer, fall
   assert.match(prompt, /published in Polish/);
   assert.match(prompt, /Not these, recommended before: "Strach"\./);
   assert.doesNotMatch(prompt, /notatka/);
-  assert.equal(unread.status, 'unread');
   // Haiku has no fallbacks.
-  const haiku = S.llmRequest(books, { model: 'claude-haiku-5-5' });
+  const haiku = S.llmRequest(books, { model: 'claude-haiku-5-5', key: KEY });
   assert.equal('fallbacks' in haiku.body, false);
   assert.equal('anthropic-beta' in haiku.headers, false);
   assert.doesNotMatch(haiku.body.messages[0].content, /published in|recommended before/);
   assert.match(S.llmRequest([five], { seed: true }).body.messages[0].content, /books like this one/);
+  // Mistral: chat completions, the key as a bearer token, the same prompt.
+  const mistral = S.llmRequest(books, { model: 'mistral-large-latest', key: MISTRAL_KEY, lang: 'pl' });
+  assert.equal(mistral.url, 'https://api.mistral.ai/v1/chat/completions');
+  assert.deepEqual(mistral.headers, { authorization: `Bearer ${MISTRAL_KEY}`, 'content-type': 'application/json' });
+  assert.equal(mistral.body.model, 'mistral-large-latest');
+  assert.equal(mistral.body.response_format.type, 'json_schema');
+  assert.equal(mistral.body.response_format.json_schema.strict, true);
+  assert.deepEqual(mistral.body.response_format.json_schema.schema, body.output_config.format.schema);
+  assert.equal(mistral.body.messages[0].content, S.llmRequest(books, { model: 'claude-opus-5-5', lang: 'pl' }).body.messages[0].content);
+  assert.equal('fallbacks' in mistral.body || 'output_config' in mistral.body, false);
 });
 
-test('the answer of the language model: books with the books of the list they are like, or what went wrong', () => {
+test('the answer: books with the books of the list they are like, or what went wrong, from either provider', () => {
   const doc = S.emptyDoc();
   const a = book(doc, 1, { title: 'Sąsiedzi' });
   const b = book(doc, 2, { title: 'Solaris' });
   const books = [a, b];
-  const answer = (books, extra = {}) => ({
+  const BOOKS = [
+    { title: 'Strach', author: 'Jan Tomasz Gross', why: 'Ten sam autor, ta sama historia.', like: [1, 1, 7] },
+    { title: '  Strach: antysemityzm w Polsce ', author: 'J. T. Gross', why: 'Drugi raz.', like: [1] },
+    { title: '', author: 'Nikt', why: '', like: [] },
+    { title: 'Niezwyciężony', author: 'Stanisław Lem', why: 'Jak Solaris.', like: [2, 1] },
+  ];
+  const RECS = [
+    { title: 'Strach', author: 'Jan Tomasz Gross', why: 'Ten sam autor, ta sama historia.', because: [a.id] },
+    { title: 'Niezwyciężony', author: 'Stanisław Lem', why: 'Jak Solaris.', because: [b.id, a.id] },
+  ];
+  const claude = (extra = {}) => ({
     model: 'claude-opus-5-5',
     stop_reason: 'end_turn',
     usage: { input_tokens: 2000, output_tokens: 3000 },
-    content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify({ books }) }],
+    content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify({ books: BOOKS }) }],
     ...extra,
   });
-  const res = S.parseLlmAnswer(
-    answer([
-      { title: 'Strach', author: 'Jan Tomasz Gross', why: 'Ten sam autor, ta sama historia.', like: [1, 1, 7] },
-      { title: '  Strach: antysemityzm w Polsce ', author: 'J. T. Gross', why: 'Drugi raz.', like: [1] },
-      { title: '', author: 'Nikt', why: '', like: [] },
-      { title: 'Niezwyciężony', author: 'Stanisław Lem', why: 'Jak Solaris.', like: [2, 1] },
-    ]),
-    books,
-  );
-  assert.deepEqual(res.recs, [
-    { title: 'Strach', author: 'Jan Tomasz Gross', why: 'Ten sam autor, ta sama historia.', because: [a.id] },
-    { title: 'Niezwyciężony', author: 'Stanisław Lem', why: 'Jak Solaris.', because: [b.id, a.id] },
-  ]);
+  const res = S.parseLlmAnswer(claude(), books, 'claude-opus-5-5');
+  assert.deepEqual(res.recs, RECS);
   assert.equal(res.model, 'claude-opus-5-5');
   assert.equal(res.cost, (2000 * 4 + 3000 * 20) / 1e6);
-  assert.equal(S.llmCost({ model: 'claude-opus-5', usage: { input_tokens: 1 } }), null);
-  assert.deepEqual(S.parseLlmAnswer(answer([], { stop_reason: 'refusal', content: [] }), books), { error: 'refusal' });
+  // Answered by a fallback model: another price, not known.
+  const fallback = S.parseLlmAnswer(claude({ model: 'claude-opus-5' }), books, 'claude-opus-5-5');
+  assert.equal(fallback.model, 'claude-opus-5');
+  assert.equal(fallback.cost, null);
+  assert.deepEqual(S.parseLlmAnswer(claude({ stop_reason: 'refusal', content: [] }), books), { error: 'refusal' });
   assert.deepEqual(S.parseLlmAnswer({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"books": [' }] }, books), { error: 'long' });
   assert.deepEqual(S.parseLlmAnswer({ content: [{ type: 'text', text: '{"titles": []}' }] }, books), { error: 'format' });
   assert.deepEqual(S.parseLlmAnswer(null, books), { error: 'format' });
+  // Mistral: the JSON as the message's content; the version for the alias.
+  const mistral = (content, finish = 'stop') => ({
+    object: 'chat.completion',
+    model: 'mistral-large-2512',
+    usage: { prompt_tokens: 1000, completion_tokens: 2000, total_tokens: 3000 },
+    choices: [{ index: 0, finish_reason: finish, message: { role: 'assistant', content } }],
+  });
+  const m = S.parseLlmAnswer(mistral(JSON.stringify({ books: BOOKS })), books, 'mistral-large-latest');
+  assert.deepEqual(m.recs, RECS);
+  assert.equal(m.model, 'mistral-large-latest');
+  assert.equal(m.cost, (1000 * 0.7 + 2000 * 2.1) / 1e6);
+  assert.deepEqual(S.parseLlmAnswer(mistral([{ type: 'text', text: JSON.stringify({ books: BOOKS }) }]), books, 'mistral-small-latest').recs, RECS);
+  assert.deepEqual(S.parseLlmAnswer(mistral('{"books": [{"tit', 'length'), books), { error: 'long' });
+  assert.deepEqual(S.parseLlmAnswer(mistral('Oto książki:'), books), { error: 'format' });
 });
 
-test('errors of the language model by kind', () => {
+test('errors of the language model by kind, with the message of either provider', () => {
   assert.equal(S.llmErrorKind(401, {}), 'key');
+  assert.equal(S.llmErrorKind(401, { detail: 'Invalid API Key' }), 'key');
   assert.equal(S.llmErrorKind(403, {}), 'access');
   assert.equal(S.llmErrorKind(400, { error: { message: 'Your credit balance is too low to access the Anthropic API.' } }), 'credit');
+  assert.equal(S.llmErrorKind(402, null), 'credit');
   assert.equal(S.llmErrorKind(429, null), 'limit');
   assert.equal(S.llmErrorKind(529, null), 'busy');
   assert.equal(S.llmErrorKind(500, null), 'busy');
   assert.equal(S.llmErrorKind(400, { error: { message: 'max_tokens: too large' } }), 'bad');
+  assert.equal(S.llmErrorMessage({ error: { message: 'max_tokens: too large' } }), 'max_tokens: too large');
+  assert.equal(S.llmErrorMessage({ object: 'error', message: 'Invalid model: x', type: 'invalid_model' }), 'Invalid model: x');
+  assert.equal(S.llmErrorMessage({ detail: [{ msg: 'Field required', loc: ['body', 'model'] }] }), 'Field required');
+  assert.equal(S.llmErrorMessage(null), '');
 });
 
 test('a recommended book is looked up in Open Library and must be the same book', () => {

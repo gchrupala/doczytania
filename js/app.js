@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '32';
+const VERSION = '33';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -686,8 +686,8 @@ function emptyHelp() {
 // section of store.js). Only on request: the titles and authors of the
 // books go to Open Library when a button is pressed, then the strongest
 // subjects and authors. The subjects of the books of the list and the last
-// recommendations stay on this device. With the reader's own Anthropic key
-// the language model can pick the books instead (llmRecs).
+// recommendations stay on this device. With the reader's own API key a
+// language model (Mistral or Claude) can pick the books instead (llmRecs).
 
 const SUBJECTS_KEY = 'doczytania:subjects';
 const RECS_KEY = 'doczytania:recs';
@@ -696,9 +696,9 @@ const MAX_SUBJECT_ENTRIES = 800;
 const LOOKUPS_AT_ONCE = 3;
 let recsSearch = null; // the AbortController of the recommendations under way
 
-// The language model (S.llmRequest): the reader's own Anthropic key and the
-// model, on this device only, under a key of their own, like the GitHub
-// token: never in the data, a backup or a sync.
+// The language model (S.llmRequest): the provider, the reader's own API key
+// and the model, on this device only, under a key of their own, like the
+// GitHub token: never in the data, a backup or a sync.
 const LLM_KEY = 'doczytania:llm';
 const LLM_TIMEOUT = 180000;
 let llm = S.parseLlmConfig(readJson(LLM_KEY));
@@ -715,24 +715,32 @@ function saveLlm() {
 // Who finds the recommendations now: the language model when chosen and
 // set up, else Open Library ('').
 const recsSource = () => (llm && prefs.recsSource === 'llm' ? 'llm' : '');
-const LLM_ERRORS = {
-  key: 'Anthropic nie przyjmuje klucza API. Sprawdź go w ustawieniach.',
-  access: 'Ten klucz API nie ma dostępu do wybranego modelu.',
-  credit: 'Na koncie Anthropic skończyły się środki.',
-  limit: 'Limit zapytań do Anthropic. Spróbuj za chwilę.',
-  busy: 'Anthropic jest przeciążony. Spróbuj za chwilę.',
-  net: 'Anthropic nie odpowiada.',
-  refusal: 'Claude nie chciał odpowiedzieć.',
-  long: 'Odpowiedź Claude’a się nie zmieściła.',
-  format: 'Claude odpowiedział w nieoczekiwanej postaci.',
-  bad: 'Anthropic nie przyjął zapytania.',
-};
+// The provider of the model set up: { name, model, keys, api }.
+const llmWho = () => S.LLM_PROVIDERS[llm?.provider] ?? S.LLM_PROVIDERS.mistral;
+function llmErrorText(kind) {
+  const { name } = llmWho();
+  const texts = {
+    key: `${name} nie przyjmuje klucza API. Sprawdź go w ustawieniach.`,
+    access: 'Ten klucz API nie ma dostępu do wybranego modelu.',
+    credit: `Na koncie ${name} skończyły się środki.`,
+    limit: `Limit zapytań do ${name}. Spróbuj za chwilę.`,
+    busy: `${name} jest przeciążony. Spróbuj za chwilę.`,
+    net: `${name} nie odpowiada.`,
+    refusal: 'Model nie chciał odpowiedzieć.',
+    long: 'Odpowiedź modelu się nie zmieściła.',
+    format: 'Model odpowiedział w nieoczekiwanej postaci.',
+    bad: `${name} nie przyjął zapytania.`,
+  };
+  return texts[kind] ?? texts.bad;
+}
 const llmModelName = (id) => S.LLM_MODELS.find((m) => m.id === id)?.name ?? id;
-const usd = (x) => `${x < 0.01 ? 'mniej niż 0,01' : x.toFixed(2).replace('.', ',')} $`;
+// A cost in dollars: cents, or tenths of a cent below one.
+const usd = (x) => (x < 0.001 ? 'poniżej 0,001 $' : `ok. ${x.toFixed(x < 0.01 ? 3 : 2).replace('.', ',')} $`);
 
-// A request to the Anthropic API with the key; errors carry kind (as from
-// S.llmErrorKind, or 'net' without an answer) and the API's message.
-async function anthropic(path, { method = 'GET', headers = {}, body, signal, key = llm?.key } = {}) {
+// A request to the provider's API (headers with the key, from store.js);
+// errors carry kind (as from S.llmErrorKind, or 'net' without an answer)
+// and the API's message.
+async function llmFetch(url, { method = 'GET', headers = {}, body, signal } = {}) {
   const ctl = new AbortController();
   const stop = () => ctl.abort();
   signal?.addEventListener('abort', stop);
@@ -740,12 +748,7 @@ async function anthropic(path, { method = 'GET', headers = {}, body, signal, key
   try {
     let res;
     try {
-      res = await fetch(`${S.LLM_API}/${path}`, {
-        method,
-        signal: ctl.signal,
-        headers: { ...headers, 'x-api-key': key },
-        body: body ? JSON.stringify(body) : undefined,
-      });
+      res = await fetch(url, { method, signal: ctl.signal, headers, body: body ? JSON.stringify(body) : undefined });
     } catch (e) {
       if (signal?.aborted) throw e;
       throw Object.assign(new Error('no answer'), { kind: 'net' });
@@ -756,9 +759,7 @@ async function anthropic(path, { method = 'GET', headers = {}, body, signal, key
     } catch {
       // Not JSON: the status tells.
     }
-    if (!res.ok) {
-      throw Object.assign(new Error(`HTTP ${res.status}`), { kind: S.llmErrorKind(res.status, json), detail: String(json?.error?.message ?? '').slice(0, 200) });
-    }
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { kind: S.llmErrorKind(res.status, json), detail: S.llmErrorMessage(json) });
     return json;
   } finally {
     clearTimeout(timer);
@@ -766,34 +767,44 @@ async function anthropic(path, { method = 'GET', headers = {}, body, signal, key
   }
 }
 
-// The key is checked (listing the models costs nothing) before it is kept.
-async function saveLlmKey(keyInput, model) {
+// The key is checked (listing the models costs nothing) before it is kept,
+// and the model chosen must be on the account.
+async function saveLlmKey(provider, keyInput, model) {
+  const who = S.LLM_PROVIDERS[provider];
   const key = String(keyInput ?? '').trim();
-  Object.assign(ui, { llmKey: key, llmModel: model, llmError: '' });
+  Object.assign(ui, { llmProvider: provider, llmKey: key, llmModel: model, llmError: '' });
+  if (!who) return;
   if (!S.llmKeyLooksRight(key)) {
-    ui.llmError = 'Wklej cały klucz API (zaczyna się od sk-ant-).';
+    ui.llmError = 'Wklej cały klucz API.';
     render();
     return;
   }
   ui.llmChecking = true;
   render();
   try {
-    await anthropic('models?limit=1', { key, headers: S.llmHeaders() });
-    llm = S.parseLlmConfig({ key, model });
+    const check = S.llmKeyCheck(provider, key);
+    const models = await llmFetch(check.url, { headers: check.headers });
+    ui.llmChecking = false;
+    if (!S.llmHasModel(models, model)) {
+      ui.llmError = `Na tym koncie nie ma modelu ${llmModelName(model)}. Wybierz inny.`;
+      render();
+      return;
+    }
+    llm = S.parseLlmConfig({ provider, key, model });
     saveLlm();
     prefs.recsSource = 'llm';
     savePrefs();
-    Object.assign(ui, { llmKey: null, llmModel: null, llmChecking: false });
+    Object.assign(ui, { llmProvider: null, llmKey: null, llmModel: null });
     render();
-    toast('Klucz zapisany. Polecane książki dobiera teraz Claude.');
+    toast(`Klucz zapisany. Polecane książki dobiera teraz ${who.model}.`);
   } catch (e) {
     ui.llmChecking = false;
     ui.llmError =
       e?.kind === 'key'
-        ? 'Anthropic nie przyjmuje tego klucza.'
+        ? `${who.name} nie przyjmuje tego klucza.`
         : navigator.onLine === false
           ? 'Brak połączenia z internetem.'
-          : 'Nie mogę sprawdzić klucza: Anthropic nie odpowiada.';
+          : `Nie mogę sprawdzić klucza: ${who.name} nie odpowiada.`;
     render();
   }
 }
@@ -935,7 +946,7 @@ async function findRecs() {
     ui.recs = { ...ui.recs, ...patch };
     if (ui.view === 'recs') render();
   };
-  const progress = source ? 'Claude dobiera książki… To może potrwać minutę albo dwie.' : 'Sprawdzam, o czym są Twoje książki…';
+  const progress = source ? `${llmWho().model} dobiera książki… To może chwilę potrwać.` : 'Sprawdzam, o czym są Twoje książki…';
   ui.recs = { seedId, lang, from, source, state: 'loading', progress, results: [] };
   render();
   try {
@@ -1014,8 +1025,8 @@ async function openLibraryRecs({ seedId, lang, signal, set }) {
 async function llmRecs({ seedId, lang, signal, set, before }) {
   const books = S.llmBooks(seedId ? doc.items : recsPool(), { seedId });
   if (!books.length) return { state: 'private' };
-  const { headers, body } = S.llmRequest(books, { model: llm.model, lang, seed: Boolean(seedId), exclude: before });
-  const answer = S.parseLlmAnswer(await anthropic('messages', { method: 'POST', headers, body, signal }), books);
+  const { url, headers, body } = S.llmRequest(books, { model: llm.model, key: llm.key, lang, seed: Boolean(seedId), exclude: before });
+  const answer = S.parseLlmAnswer(await llmFetch(url, { method: 'POST', headers, body, signal }), books, llm.model);
   if (answer.error) throw Object.assign(new Error(answer.error), { kind: answer.error });
   const found = [];
   let done = 0;
@@ -1055,8 +1066,8 @@ function recsView() {
   let intro;
   if (source) {
     intro = seed
-      ? `<p class="recs-intro">Książki, które Claude uważa za podobne do „${esc(S.titleOf(seed))}”. ${all}</p>`
-      : '<p class="recs-intro">Książki, które Claude dobiera do Twoich: przede wszystkim do tych, które oceniasz najwyżej. Niska ocena odsuwa podobne książki.</p>';
+      ? `<p class="recs-intro">Książki, które ${llmWho().model} uważa za podobne do „${esc(S.titleOf(seed))}”. ${all}</p>`
+      : `<p class="recs-intro">Książki, które ${llmWho().model} dobiera do Twoich: przede wszystkim do tych, które oceniasz najwyżej. Niska ocena odsuwa podobne książki.</p>`;
   } else {
     intro = seed
       ? `<p class="recs-intro">Książki podobne do „${esc(S.titleOf(seed))}”: o tym samym i tego samego autora. ${all}</p>`
@@ -1066,7 +1077,7 @@ function recsView() {
   const sources = llm
     ? `<div class="chips recs-source" role="group" aria-label="Kto szuka"><span class="chips-label">Szuka:</span>${[
         ['', 'Open Library'],
-        ['llm', 'Claude'],
+        ['llm', llmWho().model],
       ]
         .map(([v, label]) => {
           const on = source === v;
@@ -1118,7 +1129,7 @@ function recsView() {
     body = `<p class="book-state" role="status">Żadna książka nie pasuje. <button type="button" class="link" data-action="recs-from-all">Wszystkie książki</button></p>`;
   } else if (!r) {
     const note = source
-      ? `${seed ? 'Tytuł, autor i ocena tej książki trafią' : 'Tytuły, autorzy, oceny i stan wybranych książek (bez notatek i bez książek z tagiem #prywatne) trafią'} do Anthropic (${esc(llmModelName(llm.model))}) dopiero po naciśnięciu przycisku, a polecone książki potem do Open Library.`
+      ? `${seed ? 'Tytuł, autor i ocena tej książki trafią' : 'Tytuły, autorzy, oceny i stan wybranych książek (bez notatek i bez książek z tagiem #prywatne) trafią'} do ${esc(llmModelName(llm.model))} (${esc(llmWho().name)}) dopiero po naciśnięciu przycisku, a polecone książki potem do Open Library.`
       : 'Tytuły i autorzy Twoich książek trafią do Open Library dopiero po naciśnięciu przycisku.';
     body = `<div class="row">${find('Znajdź książki dla mnie', true)}</div>
       <p class="field-note">${note}</p>`;
@@ -1129,9 +1140,9 @@ function recsView() {
       ? '<button type="button" class="link" data-action="settings">Ustawienia</button>'
       : '<button type="button" class="link" data-action="recs-find">Spróbuj jeszcze raz</button>';
     const detail = r.kind === 'bad' && r.detail ? ` (${esc(r.detail)})` : '';
-    body = `<p class="book-state" role="status">${esc(LLM_ERRORS[r.kind] ?? LLM_ERRORS.bad)}${detail} ${fix}</p>`;
+    body = `<p class="book-state" role="status">${esc(llmErrorText(r.kind))}${detail} ${fix}</p>`;
   } else if (r.state === 'private') {
-    body = `<p class="book-state" role="status">Wybrane książki mają tag #prywatne, więc nie trafią do Claude’a.</p>`;
+    body = `<p class="book-state" role="status">Wybrane książki mają tag #prywatne, więc nie trafią do modelu językowego.</p>`;
   } else if (r.state === 'error' || r.state === 'offline') {
     const why = r.state === 'offline' ? 'Brak połączenia z internetem.' : 'Open Library nie odpowiada.';
     body = `<p class="book-state" role="status">${why} <button type="button" class="link" data-action="recs-find">Spróbuj jeszcze raz</button></p>`;
@@ -1159,15 +1170,18 @@ function recsView() {
     ${body}`;
 }
 
+// The provider of a model (by its id, else the one set up).
+const llmProviderOf = (id) => S.LLM_PROVIDERS[S.LLM_MODELS.find((m) => m.id === id)?.provider] ?? llmWho();
+
 // Under the books from the language model: which model, when, at what cost,
 // and what of its answer is not shown.
 function llmNote(r) {
-  const cost = Number.isFinite(r.cost) ? `, koszt ok. ${usd(r.cost)}` : '';
+  const cost = Number.isFinite(r.cost) ? `, koszt ${usd(r.cost)}` : '';
   const left = [
     r.onList ? `${SKIN ? 'na półce' : 'na liście'} albo odrzucone: ${r.onList}` : '',
     r.unknown ? `nieznalezione w Open Library${r.lang ? ' w tym języku' : ''}: ${r.unknown}` : '',
   ].filter(Boolean);
-  return `${esc(llmModelName(r.model))}, ${esc(ago(r.at))}${cost}. Claude polecił ${countText(r.asked, 'book')}${left.length ? `; ${left.join('; ')}` : ''}. „Szukaj innych” pomija to, co już polecił.`;
+  return `${esc(llmModelName(r.model))}, ${esc(ago(r.at))}${cost}. ${llmProviderOf(r.model).model} polecił ${countText(r.asked, 'book')}${left.length ? `; ${left.join('; ')}` : ''}. „Szukaj innych” pomija to, co już polecił.`;
 }
 
 // A title without its subtitle, at most about 50 characters.
@@ -1421,7 +1435,7 @@ function settingsView() {
       <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
       <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
       <p><strong>Książki:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki”. Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Nad wynikami wybierasz język wydania spośród języków ustawionych niżej.</p>
-      <p><strong>Polecane książki</strong> (gwiazdki u góry, gdy na liście są książki): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i tych samych autorów. „Podobne książki” w edycji książki szuka podobnych do niej. Odrzuconej krzyżykiem książki aplikacja więcej nie poleci. Z kluczem API Anthropic (niżej, „Model językowy”) książki może dobierać Claude.</p>
+      <p><strong>Polecane książki</strong> (gwiazdki u góry, gdy na liście są książki): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i tych samych autorów. „Podobne książki” w edycji książki szuka podobnych do niej. Odrzuconej krzyżykiem książki aplikacja więcej nie poleci. Z kluczem API (niżej, „Model językowy”) książki może dobierać model językowy: Mistral albo Claude.</p>
       <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
     </section>`}
     ${booksSection()}
@@ -1438,21 +1452,29 @@ function settingsView() {
     <p class="version">${APP_NAME} ${VERSION} · ${SKIN ? `książek: ${listItems().length}` : `linków: ${doc.items.length}`} · <a href="https://github.com/gchrupala/doczytania" target="_blank" rel="noopener">kod</a></p>`;
 }
 
-// The language model for recommendations: the key, checked when saved, and
-// the model.
-const LLM_NOTES = { 'claude-opus-5-5': ' (najlepszy)', 'claude-haiku-5-5': ' (najtańszy)' };
+// The language model for recommendations: the provider, the key, checked
+// when saved, and the model.
+const LLM_NOTES = {
+  'claude-opus-5-5': ' (najlepszy)',
+  'claude-haiku-5-5': ' (najtańszy)',
+  'mistral-large-latest': ' (lepszy)',
+  'mistral-small-latest': ' (tańszy)',
+};
+const LLM_PROVIDER_ORDER = ['mistral', 'anthropic'];
 function llmSection() {
-  const options = (value) =>
-    S.LLM_MODELS.map((m) => `<option value="${m.id}"${m.id === value ? ' selected' : ''}>${esc(m.name + (LLM_NOTES[m.id] ?? ''))}</option>`).join('');
+  const options = (provider, value) =>
+    S.llmModels(provider)
+      .map((m) => `<option value="${m.id}"${m.id === value ? ' selected' : ''}>${esc(m.name + (LLM_NOTES[m.id] ?? ''))}</option>`)
+      .join('');
   const head = `<h2>Model językowy</h2>
-      <p>Polecane książki może dobierać też Claude, model językowy firmy Anthropic, z Twoim kluczem API. Lepiej niż tematy z Open Library rozumie, co łączy książki. Każde szukanie kosztuje: z Opusem zwykle kilka centów, z Haiku ułamek centa; koszt widać pod wynikami.</p>`;
-  const note = `<p class="field-note">Klucz zostaje na tym urządzeniu: nie trafia do danych, kopii ani synchronizacji. Ustaw na koncie Anthropic limit wydatków. Do Anthropic trafiają tylko tytuły, autorzy, oceny i stan wybranych książek, bez notatek i bez książek z tagiem #prywatne, i dopiero po naciśnięciu „Znajdź”.</p>`;
+      <p>Polecane książki może dobierać też model językowy z Twoim kluczem API: Mistral (Mistral AI) albo Claude (Anthropic). Lepiej niż tematy z Open Library rozumie, co łączy książki. Każde szukanie kosztuje: z Mistralem i Claude Haiku zwykle ułamek centa, z Claude Opus kilka centów; koszt widać pod wynikami.</p>`;
+  const note = `<p class="field-note">Klucz zostaje na tym urządzeniu: nie trafia do danych, kopii ani synchronizacji. Ustaw na koncie u dostawcy limit wydatków. Do dostawcy trafiają tylko tytuły, autorzy, oceny i stan wybranych książek, bez notatek i bez książek z tagiem #prywatne, i dopiero po naciśnięciu „Znajdź”.</p>`;
   if (llm) {
     return `<section>${head}
       <div class="edit llm-edit">
-        <p>Klucz zapisany (…${esc(llm.key.slice(-4))}).</p>
+        <p>Klucz ${esc(llmWho().name)} zapisany (…${esc(llm.key.slice(-4))}).</p>
         <label for="llm-model">Model</label>
-        <select id="llm-model" data-llm="model">${options(llm.model)}</select>
+        <select id="llm-model" data-llm="model">${options(llm.provider, llm.model)}</select>
       </div>
       <div class="row">
         <button class="btn${ui.confirmLlmForget ? ' danger' : ''}" type="button" data-action="llm-forget">${ui.confirmLlmForget ? 'Na pewno?' : 'Usuń klucz'}</button>
@@ -1460,12 +1482,18 @@ function llmSection() {
       ${note}
     </section>`;
   }
+  const provider = S.LLM_PROVIDERS[ui.llmProvider] ? ui.llmProvider : LLM_PROVIDER_ORDER[0];
+  const who = S.LLM_PROVIDERS[provider];
   return `<section>${head}
       <form id="llm-form" class="edit llm-edit" novalidate>
-        <label for="llm-key">Klucz API Anthropic <a class="label-link" href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">utwórz</a></label>
-        <input id="llm-key" class="token" type="password" placeholder="sk-ant-…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(ui.llmKey ?? '')}">
+        <label for="llm-provider">Dostawca</label>
+        <select id="llm-provider" data-llm="provider">${LLM_PROVIDER_ORDER.map(
+          (id) => `<option value="${id}"${id === provider ? ' selected' : ''}>${esc(`${S.LLM_PROVIDERS[id].model} (${S.LLM_PROVIDERS[id].name})`)}</option>`,
+        ).join('')}</select>
+        <label for="llm-key">Klucz API ${esc(who.name)} <a class="label-link" href="${who.keys}" target="_blank" rel="noopener">utwórz</a></label>
+        <input id="llm-key" class="token" type="password" placeholder="${provider === 'anthropic' ? 'sk-ant-…' : ''}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(ui.llmKey ?? '')}">
         <label for="llm-model">Model</label>
-        <select id="llm-model">${options(ui.llmModel ?? S.LLM_MODELS[0].id)}</select>
+        <select id="llm-model">${options(provider, ui.llmModel ?? S.llmModels(provider)[0].id)}</select>
         ${ui.llmError ? `<p class="error" role="alert">${esc(ui.llmError)}</p>` : ''}
         <button class="btn primary wide" type="submit"${ui.llmChecking ? ' disabled' : ''}>${ui.llmChecking ? 'Sprawdzam klucz…' : 'Zapisz'}</button>
       </form>
@@ -1492,7 +1520,7 @@ function libreriaSection() {
   return `<section>
       <h2>Libreria</h2>
       <p><strong>Dodawanie:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki” (albo Enter). Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Link do książki (np. z Lubimyczytać albo Goodreads) też możesz wkleić w to pole.</p>
-      <p><strong>Polecane</strong> (gwiazdki u góry): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i ich autorów. Niska ocena odsuwa podobne książki. Odrzuconą krzyżykiem książkę aplikacja więcej nie poleci, także na innych urządzeniach. Polecenia do jednej książki: „Podobne książki” w jej edycji. Z kluczem API Anthropic (niżej, „Model językowy”) książki może dobierać Claude.</p>
+      <p><strong>Polecane</strong> (gwiazdki u góry): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i ich autorów. Niska ocena odsuwa podobne książki. Odrzuconą krzyżykiem książkę aplikacja więcej nie poleci, także na innych urządzeniach. Polecenia do jednej książki: „Podobne książki” w jej edycji. Z kluczem API (niżej, „Model językowy”) książki może dobierać model językowy: Mistral albo Claude.</p>
       <p>Libreria to Doczytania w innej szacie: te same dane i ta sama synchronizacja, tylko książki. Wszystkie linki wrócą po wybraniu wyglądu Doczytania wyżej.</p>
     </section>`;
 }
@@ -2584,11 +2612,17 @@ app.addEventListener('change', (e) => {
   else if (recs === 'tag') setRecsFrom({ tag: value });
 });
 
-// The model of the language model, once the key is saved.
+// The language model: before the key is saved its provider (the models
+// follow), after it the model.
 app.addEventListener('change', (e) => {
-  if (e.target.dataset?.llm !== 'model' || !llm) return;
-  llm = S.parseLlmConfig({ ...llm, model: e.target.value });
-  saveLlm();
+  const what = e.target.dataset?.llm;
+  if (what === 'provider' && !llm) {
+    Object.assign(ui, { llmProvider: e.target.value, llmKey: document.getElementById('llm-key')?.value ?? '', llmModel: null, llmError: '' });
+    render();
+  } else if (what === 'model' && llm) {
+    llm = S.parseLlmConfig({ ...llm, model: e.target.value });
+    saveLlm();
+  }
 });
 
 // While the period slider moves: its label and how many books match; the
@@ -2643,7 +2677,7 @@ app.addEventListener('submit', (e) => {
   } else if (e.target.id === 'shelf-form') {
     saveShelf(e.target);
   } else if (e.target.id === 'llm-form') {
-    saveLlmKey(document.getElementById('llm-key').value, document.getElementById('llm-model').value);
+    saveLlmKey(document.getElementById('llm-provider').value, document.getElementById('llm-key').value, document.getElementById('llm-model').value);
   } else if (e.target.id === 'sync-form') {
     connectSync(
       document.getElementById('sync-repo').value,

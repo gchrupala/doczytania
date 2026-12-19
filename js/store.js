@@ -1126,43 +1126,70 @@ function mergeDismissed(a, b) {
 
 // ---------- recommendations by a language model ----------
 //
-// Claude (Anthropic) picks books for the list, with the reader's own API
-// key; each book it names is then looked up in Open Library, so only real
-// books with a page show, and as editions in the chosen language. The key
-// stays on the device (app.js); a request tells only the titles, authors,
-// states and ratings of the books chosen, without notes and without books
-// tagged PRIVATE_TAG (one book asked for by name goes all the same).
+// A language model picks books for the list, with the reader's own API key:
+// Claude (Anthropic) or Mistral. Each book it names is then looked up in
+// Open Library, so only real books with a page show, as editions in the
+// chosen language. The key stays on the device (app.js); a request tells
+// only the titles, authors, states and ratings of the books chosen,
+// without notes and without books tagged PRIVATE_TAG (one book asked for by
+// name goes all the same).
 
+export const LLM_PROVIDERS = {
+  anthropic: { name: 'Anthropic', model: 'Claude', keys: 'https://platform.claude.com/settings/keys', api: 'https://api.anthropic.com/v1' },
+  mistral: { name: 'Mistral AI', model: 'Mistral', keys: 'https://console.mistral.ai/api-keys', api: 'https://api.mistral.ai/v1' },
+};
+// Prices in dollars per million tokens, in and out.
 export const LLM_MODELS = [
-  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', price: [4, 20], fallbacks: true },
-  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', price: [2, 10], fallbacks: true },
-  { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', price: [0.1, 0.5], fallbacks: false },
+  { id: 'claude-opus-5-5', provider: 'anthropic', name: 'Claude Opus 5.5', price: [4, 20], fallbacks: true },
+  { id: 'claude-sonnet-5-5', provider: 'anthropic', name: 'Claude Sonnet 5.5', price: [2, 10], fallbacks: true },
+  { id: 'claude-haiku-5-5', provider: 'anthropic', name: 'Claude Haiku 5.5', price: [0.1, 0.5], fallbacks: false },
+  { id: 'mistral-large-latest', provider: 'mistral', name: 'Mistral Large', price: [0.7, 2.1] },
+  { id: 'mistral-small-latest', provider: 'mistral', name: 'Mistral Small', price: [0.15, 0.6] },
 ];
+export const llmModels = (provider) => LLM_MODELS.filter((m) => m.provider === provider);
 export const llmModel = (id) => LLM_MODELS.find((m) => m.id === id) ?? LLM_MODELS[0];
-export const LLM_API = 'https://api.anthropic.com/v1';
-const LLM_API_VERSION = '2026-10-21';
+const ANTHROPIC_VERSION = '2026-10-21';
 const LLM_BOOKS = 150; // at most, in a request
 const LLM_RECS = 15; // asked for
 const LLM_EXCLUDED = 40; // titles recommended before, at most
 
-// The key and model kept on the device, or null without a key.
+// The provider, key and model kept on the device, or null without a key.
+// Kept before Mistral came: Anthropic.
 export function parseLlmConfig(raw) {
   const key = isObj(raw) && typeof raw.key === 'string' ? raw.key.trim() : '';
   if (!llmKeyLooksRight(key)) return null;
-  return { key, model: llmModel(raw.model).id };
+  const provider = Object.hasOwn(LLM_PROVIDERS, raw.provider ?? '') ? raw.provider : 'anthropic';
+  const models = llmModels(provider);
+  return { provider, key, model: (models.find((m) => m.id === raw.model) ?? models[0]).id };
 }
 // A key as pasted: one word of at least 20 letters, digits, "-" and "_".
 export const llmKeyLooksRight = (key) => /^[\w-]{20,300}$/.test(String(key ?? '').trim());
 
-// The headers of a request, without the key.
-export function llmHeaders(model) {
+// The headers of a request to the provider, the key included.
+export function llmHeaders(provider, key, model = '') {
+  if (provider === 'mistral') return { authorization: `Bearer ${key}` };
   const headers = {
-    'anthropic-version': LLM_API_VERSION,
+    'x-api-key': key,
+    'anthropic-version': ANTHROPIC_VERSION,
     // The API answers pages in a browser only with this header.
     'anthropic-dangerous-direct-browser-access': 'true',
   };
-  if (llmModel(model).fallbacks) headers['anthropic-beta'] = 'server-side-fallback-2026-07-01';
+  if (model && llmModel(model).fallbacks) headers['anthropic-beta'] = 'server-side-fallback-2026-07-01';
   return headers;
+}
+
+// The request that checks a key (the list of models, which costs nothing).
+export const llmKeyCheck = (provider, key) => ({
+  url: `${LLM_PROVIDERS[provider].api}/models${provider === 'anthropic' ? '?limit=1' : ''}`,
+  headers: llmHeaders(provider, key),
+});
+
+// Whether the answer to llmKeyCheck lists the model; true when it lists
+// none (Anthropic's lists only one).
+export function llmHasModel(json, model) {
+  const list = isObj(json) && Array.isArray(json.data) ? json.data.filter(isObj) : [];
+  if (list.length < 2) return true;
+  return list.some((m) => m.id === model || (Array.isArray(m.aliases) && m.aliases.includes(model)));
 }
 
 // The books a request tells about: of the books given, those not tagged
@@ -1209,12 +1236,10 @@ const languageName = (code) => {
   }
 };
 
-// The request for books like `books` (as from llmBooks, numbered from 1 in
-// the prompt): { headers, body }, the key to be added. seed: the books are
-// the one book asked for. lang: only books published in that language.
-// exclude: titles recommended before, not to be repeated.
-export function llmRequest(books, { model, lang = '', seed = false, exclude = [], count = LLM_RECS } = {}) {
-  const m = llmModel(model);
+// What the model is asked: books like `books` (as from llmBooks, numbered
+// from 1). seed: the books are the one book asked for. lang: only books
+// published in that language. exclude: titles recommended before.
+export function llmPrompt(books, { lang = '', seed = false, exclude = [], count = LLM_RECS } = {}) {
   const lines = books.map((b, n) => {
     const author = shortText(b.meta?.author, 150);
     const r = ratingOf(b);
@@ -1225,60 +1250,109 @@ export function llmRequest(books, { model, lang = '', seed = false, exclude = []
   const rules = [
     'Only books you are sure exist, under their original title and their author as usually written, so that they can be found in a library catalogue.',
     'At most two books by one author, and none already on the list. Mix well-known books with less-known ones.',
-    'Several people may share the list, for instance a parent and a child: books for children only as like the children\'s books of the list, books for adults as like the books for adults.',
+    "Several people may share the list, for instance a parent and a child: books for children only as like the children's books of the list, books for adults as like the books for adults.",
   ];
   if (MARC[lang]) rules.push(`Only books published in ${languageName(lang)}, written in it or translated.`);
   if (before.length) rules.push(`Not these, recommended before: ${before.map((t) => `"${t}"`).join('; ')}.`);
-  const prompt = [
+  return [
     seed
       ? 'A reader asks for books like this one from their reading list:'
-      : 'Below are books from a reader\'s list, one per line: number, title — author | whether read, and their rating from 1 to 5 (1–2: they did not like it).',
+      : "Below are books from a reader's list, one per line: number, title — author | whether read, and their rating from 1 to 5 (1–2: they did not like it).",
     '',
     ...lines,
     '',
     `Recommend ${count} books ${seed ? 'like it' : 'this reader is likely to enjoy'}.`,
     ...rules.map((r) => `- ${r}`),
     '',
-    'For each book give: title; author; why: one sentence in Polish, at most 25 words, on what links it to the reader\'s books (do not repeat its title); like: the numbers of the 1 to 3 books of the list it is most like.',
+    "For each book give: title; author; why: one sentence in Polish, at most 25 words, on what links it to the reader's books (do not repeat its title); like: the numbers of the 1 to 3 books of the list it is most like.",
   ].join('\n');
+}
+
+// The request for books like `books`, to the provider of the model: { url,
+// headers, body }. Options as for llmPrompt.
+export function llmRequest(books, { model, key = '', ...options } = {}) {
+  const m = llmModel(model);
+  const content = llmPrompt(books, options);
+  const headers = { ...llmHeaders(m.provider, key, m.id), 'content-type': 'application/json' };
+  if (m.provider === 'mistral') {
+    return {
+      url: `${LLM_PROVIDERS.mistral.api}/chat/completions`,
+      headers,
+      body: {
+        model: m.id,
+        max_tokens: 6000,
+        response_format: { type: 'json_schema', json_schema: { name: 'books', schema: LLM_SCHEMA, strict: true } },
+        messages: [{ role: 'user', content }],
+      },
+    };
+  }
   const body = {
     model: m.id,
     max_tokens: 16000,
     output_config: { effort: 'medium', format: { type: 'json_schema', schema: LLM_SCHEMA } },
-    messages: [{ role: 'user', content: prompt }],
+    messages: [{ role: 'user', content }],
   };
   // Declined by the model's safeguards, the request runs again on another.
   if (m.fallbacks) body.fallbacks = 'default';
-  return { headers: { ...llmHeaders(m.id), 'content-type': 'application/json' }, body };
+  return { url: `${LLM_PROVIDERS.anthropic.api}/messages`, headers, body };
+}
+
+// The model that answered: one of LLM_MODELS by its id, else the one asked
+// (Mistral answers with the version an alias stands for), but not another
+// model of Anthropic's (a fallback: another price).
+function answeredBy(json, asked) {
+  const named = LLM_MODELS.find((x) => x.id === json?.model);
+  if (named) return named;
+  const m = asked ? llmModel(asked) : null;
+  return m?.provider === 'mistral' ? m : null;
 }
 
 // What a request cost, in dollars, from the answer; null for a model of
 // unknown price.
-export function llmCost(json) {
-  const m = LLM_MODELS.find((x) => x.id === json?.model);
+export function llmCost(json, asked = '') {
+  const m = answeredBy(json, asked);
   const u = json?.usage;
   if (!m || !isObj(u)) return null;
-  const n = (k) => (Number.isFinite(u[k]) && u[k] > 0 ? u[k] : 0);
-  return (n('input_tokens') * m.price[0] + n('output_tokens') * m.price[1]) / 1e6;
+  const n = (...keys) => keys.map((k) => u[k]).find((x) => Number.isFinite(x) && x > 0) ?? 0;
+  return (n('input_tokens', 'prompt_tokens') * m.price[0] + n('output_tokens', 'completion_tokens') * m.price[1]) / 1e6;
 }
 
-// The books of an answer to llmRequest: { recs: [{ title, author, why,
-// because }], model, cost }, because the ids of the books of the list it is
-// most like; or { error } ('refusal', 'long', 'format').
-export function parseLlmAnswer(json, books) {
-  if (!isObj(json)) return { error: 'format' };
-  if (json.stop_reason === 'refusal') return { error: 'refusal' };
+// The text of an answer and why it stopped, from either provider.
+function answerText(json) {
+  const choice = Array.isArray(json.choices) && isObj(json.choices[0]) ? json.choices[0] : null;
+  if (choice) {
+    const content = choice.message?.content;
+    const text =
+      typeof content === 'string'
+        ? content
+        : Array.isArray(content)
+          ? content.filter((c) => isObj(c) && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('')
+          : '';
+    const stop = choice.finish_reason === 'length' || choice.finish_reason === 'model_length' ? 'long' : '';
+    return { text, stop };
+  }
   const text = Array.isArray(json.content)
     ? json.content
         .filter((b) => isObj(b) && b.type === 'text' && typeof b.text === 'string')
         .map((b) => b.text)
         .join('')
     : '';
+  return { text, stop: json.stop_reason === 'refusal' ? 'refusal' : json.stop_reason === 'max_tokens' ? 'long' : '' };
+}
+
+// The books of an answer to llmRequest: { recs: [{ title, author, why,
+// because }], model, cost }, because the ids of the books of the list it is
+// most like; or { error } ('refusal', 'long', 'format'). asked: the model
+// asked.
+export function parseLlmAnswer(json, books, asked = '') {
+  if (!isObj(json)) return { error: 'format' };
+  const { text, stop } = answerText(json);
+  if (stop === 'refusal') return { error: 'refusal' };
   let data = null;
   try {
     data = JSON.parse(text);
   } catch {
-    return { error: json.stop_reason === 'max_tokens' ? 'long' : 'format' };
+    return { error: stop || 'format' };
   }
   if (!isObj(data) || !Array.isArray(data.books)) return { error: 'format' };
   const recs = [];
@@ -1296,16 +1370,23 @@ export function parseLlmAnswer(json, books) {
       because: [...new Set(like.map((n) => books[n - 1].id))].slice(0, 3),
     });
   }
-  return { recs: recs.slice(0, RECOMMENDATIONS), model: shortText(json.model, 100), cost: llmCost(json) };
+  const model = answeredBy(json, asked)?.id ?? shortText(json.model, 100);
+  return { recs: recs.slice(0, RECOMMENDATIONS), model, cost: llmCost(json, asked) };
+}
+
+// The message of an error answer of either provider, or ''.
+export function llmErrorMessage(json) {
+  const m = json?.error?.message ?? json?.message ?? (Array.isArray(json?.detail) ? json.detail[0]?.msg : json?.detail);
+  return typeof m === 'string' ? m.slice(0, 200) : '';
 }
 
 // What went wrong with a request, from its status and answer: 'key',
 // 'access', 'credit', 'limit', 'busy' or 'bad'.
 export function llmErrorKind(status, json) {
-  const message = String(json?.error?.message ?? '');
+  const message = llmErrorMessage(json);
   if (status === 401) return 'key';
+  if (status === 402 || /credit balance|billing|payment|insufficient (funds|credit)/i.test(message)) return 'credit';
   if (status === 403) return 'access';
-  if (/credit balance|billing/i.test(message)) return 'credit';
   if (status === 429) return 'limit';
   if (status === 529 || status >= 500) return 'busy';
   return 'bad';
