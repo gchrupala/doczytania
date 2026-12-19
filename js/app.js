@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '26';
+const VERSION = '28';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -90,8 +90,9 @@ if (!prefs.bookLangs.includes(prefs.recsLang)) prefs.recsLang = '';
 {
   const f = prefs.recsFrom ?? {};
   const date = ['added', 'read'].includes(f.date) ? f.date : '';
-  const days = S.REC_PERIODS.includes(f.days) && (f.days || date === 'read') ? f.days : 90;
-  prefs.recsFrom = { date, days, tag: typeof f.tag === 'string' ? f.tag : '' };
+  const days = S.REC_PERIODS.includes(f.days) ? f.days : 90;
+  const rating = S.REC_RATINGS.includes(f.rating) ? f.rating : 0;
+  prefs.recsFrom = { date, days, tag: typeof f.tag === 'string' ? f.tag : '', rating };
 }
 // The filters of the list: Libreria keeps its own (books only).
 let listPrefs = prefs;
@@ -713,10 +714,24 @@ function rememberSubjects(item, subjects) {
 // The books recommendations come from, as chosen; a tag no book has any
 // more counts as none.
 function recsFrom() {
-  const { date, days, tag } = prefs.recsFrom;
+  const { date, days, tag, rating } = prefs.recsFrom;
   const known = tag && doc.items.some((i) => isBook(i) && i.tags.includes(tag));
-  return { date, days: date ? days : 0, tag: known ? tag : '' };
+  return { date, days: date ? days : 0, tag: known ? tag : '', rating };
 }
+const PERIOD_TEXT = {
+  7: 'w ostatnim tygodniu',
+  14: 'w ostatnich 2 tygodniach',
+  30: 'w ostatnim miesiącu',
+  60: 'w ostatnich 2 miesiącach',
+  90: 'w ostatnich 3 miesiącach',
+  180: 'w ostatnich 6 miesiącach',
+  365: 'w ostatnim roku',
+  730: 'w ostatnich 2 latach',
+  1825: 'w ostatnich 5 latach',
+  0: 'kiedykolwiek',
+};
+const periodLabel = (date, days) => `${date === 'read' ? 'Przeczytane' : 'Dodane'} ${PERIOD_TEXT[days]}`;
+const matchText = (n) => (n ? `Pasuje: ${countText(n, 'book')}.` : '');
 const recsPool = () => S.recommendationBooks(doc.items, recsFrom(), Date.now());
 // Which filter recommendations were found with: none for one book.
 const recsKey = (seedId) => (seedId ? '' : Object.values(recsFrom()).join('|'));
@@ -837,7 +852,9 @@ async function findRecs() {
     ).filter(Boolean);
     if (!results.length) throw new Error('no answers');
     const ranked = S.rankRecommendations(results, profile, doc.items, doc.dismissed, { onlyLanguage: Boolean(lang) });
-    const found = { seedId, lang, from, at: Date.now(), results: ranked };
+    // How many of the books looked up Open Library knows the subjects of.
+    const known = seeds.filter((i) => subjects[S.subjectKey(i)]?.subjects?.length).length;
+    const found = { seedId, lang, from, at: Date.now(), results: ranked, known, asked: seeds.length };
     try {
       storage?.setItem(RECS_KEY, JSON.stringify(found));
     } catch {
@@ -865,25 +882,33 @@ function recsView() {
         })
         .join('')}</div>`
     : '';
-  // Which books: added or read lately, with a tag.
+  // Which books: added or read lately, with a rating, with a tag.
   let filters = '';
   let pool = null;
   if (!seed && doc.items.some(isBook)) {
     const f = recsFrom();
     pool = recsPool();
     const select = (name, label, options, value) =>
-      `<select data-recs="${name}" aria-label="${label}">${options
+      `<select id="recs-${name}" data-recs="${name}" aria-label="${label}">${options
         .map(([v, l]) => `<option value="${esc(String(v))}"${String(v) === String(value) ? ' selected' : ''}>${esc(l)}</option>`)
         .join('')}</select>`;
-    const periods = { 30: 'w ostatnim miesiącu', 90: 'w ostatnich 3 miesiącach', 365: 'w ostatnim roku', 0: 'kiedykolwiek' };
+    const ratings = [[0, 'z dowolną oceną'], [5, 'ocenionych na 5'], [4, 'ocenionych na 4–5'], [3, 'ocenionych na 3–5']];
     const tags = S.tagCounts(doc.items.filter(isBook));
     filters = `<div class="recs-filter" role="group" aria-label="Z których książek polecać">
         <span class="chips-label">Z książek:</span>
         ${select('date', 'Które', [['', 'wszystkich'], ['added', 'dodanych'], ['read', 'przeczytanych']], f.date)}
-        ${f.date ? select('days', 'Kiedy', S.REC_PERIODS.filter((d) => d || f.date === 'read').map((d) => [d, periods[d]]), f.days) : ''}
+        ${select('rating', 'Ocena', ratings, f.rating)}
         ${tags.length ? select('tag', 'Tag', [['', 'z dowolnym tagiem'], ...tags.map(([t]) => [t, `#${t}`])], f.tag) : ''}
       </div>
-      ${(f.date || f.tag) && pool.length ? `<p class="field-note recs-count">Pasuje: ${countText(pool.length, 'book')}.</p>` : ''}`;
+      ${
+        f.date
+          ? `<div class="recs-period">
+        <label for="recs-days">${periodLabel(f.date, f.days)}</label>
+        <input type="range" id="recs-days" data-recs="days" min="0" max="${S.REC_PERIODS.length - 1}" step="1" value="${S.REC_PERIODS.indexOf(f.days)}" aria-valuetext="${PERIOD_TEXT[f.days]}">
+      </div>`
+          : ''
+      }
+      ${f.date || f.tag || f.rating ? `<p class="field-note recs-count" aria-live="polite">${matchText(pool.length)}</p>` : ''}`;
   }
   const find = (label, primary = false) => `<button class="btn${primary ? ' primary' : ''}" type="button" data-action="recs-find">${ICON.spark} ${label}</button>`;
   let body;
@@ -907,7 +932,9 @@ function recsView() {
     const shown = r.results.map((rec, index) => [rec, index]).filter(([rec]) => !S.isDismissed(doc, rec.book.url));
     body = `${shown.length ? `<ul class="items recs">${shown.map(([rec, index]) => recView(rec, index, !seed)).join('')}</ul>` : '<p class="book-state">Nic nowego tym razem.</p>'}
       <div class="row recs-more">${find('Szukaj innych')}</div>
-      <p class="field-note">Z Open Library, ${esc(ago(r.at))}. Każde szukanie losuje część tematów, więc daje trochę inne książki.</p>`;
+      <p class="field-note">Z Open Library, ${esc(ago(r.at))}.${
+        !seed && r.asked > 1 ? ` Open Library zna tematy ${r.known} z ${r.asked} sprawdzonych książek.` : ''
+      } Każde szukanie losuje część tematów, więc daje trochę inne książki.</p>`;
   }
   return `<header class="bar">
       <button class="icon-btn" type="button" data-action="back" aria-label="Wróć" title="Wróć">${ICON.back}</button>
@@ -920,6 +947,12 @@ function recsView() {
     ${body}`;
 }
 
+// A title without its subtitle, at most about 50 characters.
+function shortTitle(title) {
+  const t = title.split(/\s*[:;]\s|\s[([]/)[0].trim() || title;
+  return t.length > 50 ? `${t.slice(0, 49).trimEnd()}…` : t;
+}
+
 function recView(rec, index, withBooks) {
   const { book } = rec;
   const onList = S.bookOnList(doc.items, book);
@@ -928,7 +961,7 @@ function recView(rec, index, withBooks) {
     ? rec.because
         .map((id) => doc.items.find((i) => i.id === id))
         .filter(Boolean)
-        .map((i) => `„${esc(S.titleOf(i))}”`)
+        .map((i) => `„${esc(shortTitle(S.titleOf(i)))}”`)
     : [];
   const why = [
     like.length ? `Jak ${like.join(' i ')}` : '',
@@ -2021,7 +2054,7 @@ function onClick(e) {
       findRecs();
       break;
     case 'recs-from-all':
-      setRecsFrom({ date: '', tag: '' });
+      setRecsFrom({ date: '', tag: '', rating: 0 });
       break;
     case 'recs-lang':
       prefs.recsLang = prefs.bookLangs.includes(value) ? value : '';
@@ -2263,12 +2296,24 @@ app.addEventListener('change', (e) => {
 app.addEventListener('change', (e) => {
   const { recs } = e.target.dataset ?? {};
   const value = e.target.value;
-  if (recs === 'date') {
-    const date = ['added', 'read'].includes(value) ? value : '';
-    // Added "any time" is all books.
-    setRecsFrom({ date, days: prefs.recsFrom.days || date === 'read' ? prefs.recsFrom.days : 90 });
-  } else if (recs === 'days' && S.REC_PERIODS.includes(Number(value))) setRecsFrom({ days: Number(value) });
+  if (recs === 'date') setRecsFrom({ date: ['added', 'read'].includes(value) ? value : '' });
+  else if (recs === 'days' && S.REC_PERIODS[Number(value)] !== undefined) setRecsFrom({ days: S.REC_PERIODS[Number(value)] });
+  else if (recs === 'rating' && S.REC_RATINGS.includes(Number(value))) setRecsFrom({ rating: Number(value) });
   else if (recs === 'tag') setRecsFrom({ tag: value });
+});
+
+// While the period slider moves: its label and how many books match; the
+// books are chosen when it stops.
+app.addEventListener('input', (e) => {
+  if (e.target.id !== 'recs-days') return;
+  const days = S.REC_PERIODS[Number(e.target.value)];
+  if (days === undefined) return;
+  const from = { ...recsFrom(), days };
+  e.target.setAttribute('aria-valuetext', PERIOD_TEXT[days]);
+  const label = app.querySelector('label[for="recs-days"]');
+  if (label) label.textContent = periodLabel(from.date, days);
+  const count = app.querySelector('.recs-count');
+  if (count) count.textContent = matchText(S.recommendationBooks(doc.items, from, Date.now()).length);
 });
 
 app.addEventListener('change', (e) => {

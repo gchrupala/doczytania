@@ -811,16 +811,20 @@ export function recommendationSeeds(items, { seedId = null, max = MAX_SEEDS } = 
 }
 
 // The periods the books recommendations come from can be limited to, in
-// days; 0 for any time.
-export const REC_PERIODS = [30, 90, 365, 0];
+// days, shortest first; 0 for any time.
+export const REC_PERIODS = [7, 14, 30, 60, 90, 180, 365, 730, 1825, 0];
+// The lowest ratings they can be limited to; 0 for any (unrated too).
+export const REC_RATINGS = [0, 3, 4, 5];
 
 // The books recommendations come from: those added (date 'added') or read
 // (date 'read') in the last `days` days, or any time when days is 0; with
-// the tag, when given. Books only; '' as date for all of them.
-export function recommendationBooks(items, { date = '', days = 0, tag = '' } = {}, now) {
+// the tag and at least the rating, when given. Books only; '' as date for
+// all of them.
+export function recommendationBooks(items, { date = '', days = 0, tag = '', rating = 0 } = {}, now) {
   const since = days > 0 ? now - days * 86400000 : -Infinity;
   return items.filter((i) => {
     if (kindOf(i) !== 'book' || (tag && !i.tags.includes(tag))) return false;
+    if (rating && ratingOf(i) < rating) return false;
     if (date === 'read') return i.status === 'read' && (i.readAt ?? (days > 0 ? -Infinity : 0)) >= since;
     if (date === 'added') return i.addedAt >= since;
     return true;
@@ -865,6 +869,7 @@ export function parseSubjectLookup(json, item) {
 export function tasteProfile(items, subjectsOf, weightOf = bookWeight) {
   const terms = new Map();
   const authors = new Map();
+  const books = new Map();
   const add = (map, key, label, id, w) => {
     const entry = map.get(key) ?? { key, label, weight: 0, books: [] };
     entry.weight += w;
@@ -876,11 +881,14 @@ export function tasteProfile(items, subjectsOf, weightOf = bookWeight) {
     const w = weightOf(item);
     if (!w) continue;
     const found = subjectTerms(subjectsOf(item) ?? []);
-    for (const t of found) add(terms, t.key, t.label, item.id, w / Math.sqrt(found.length));
+    // A book counts as much whatever the number of its subjects: a well
+    // catalogued one does not outweigh the others.
+    for (const t of found) add(terms, t.key, t.label, item.id, w / Math.max(found.length, 3));
     for (const name of authorNames(item)) add(authors, fold(name), name, item.id, w);
+    books.set(item.id, { key: item.id, weight: w, terms: found.map((t) => t.key) });
   }
   for (const map of [terms, authors]) for (const e of map.values()) e.books.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-  return { terms, authors };
+  return { terms, authors, books };
 }
 
 // The first `fixed` of the ranked entries, then a draw weighted by weight
@@ -900,12 +908,26 @@ function draw(ranked, fixed, n, pool, random) {
 const byWeight = (a, b) => b.weight - a.weight || (a.key < b.key ? -1 : 1);
 
 // The searches for candidates: [{ type: 'subject' | 'author', key, value }].
-// Authors only of a book rated 4 or more, or of several read ones.
-export function recommendationQueries(profile, { subjects = 5, authors = 2, random = Math.random } = {}) {
+// The strongest subject, then the strongest one of each of the books drawn
+// by weight, so that they come from many books, not the best rated ones
+// alone. Authors only of a book rated 4 or more, or of several read ones.
+export function recommendationQueries(profile, { subjects = 6, authors = 2, random = Math.random } = {}) {
   const terms = [...profile.terms.values()].filter((t) => t.weight > 0).sort(byWeight);
   const people = [...profile.authors.values()].filter((a) => a.weight >= 2).sort(byWeight);
+  const chosen = terms.slice(0, Math.min(1, subjects));
+  const books = [...(profile.books?.values() ?? [])].filter((b) => b.weight > 0).sort(byWeight);
+  for (const b of draw(books, 0, books.length, books.length, random)) {
+    if (chosen.length >= subjects) break;
+    const best = b.terms
+      .map((k) => profile.terms.get(k))
+      .filter((t) => t?.weight > 0 && !chosen.includes(t))
+      .sort(byWeight)[0];
+    if (best) chosen.push(best);
+  }
+  // Fewer books than searches: the strongest subjects left.
+  for (const t of terms) if (chosen.length < subjects && !chosen.includes(t)) chosen.push(t);
   return [
-    ...draw(terms, 2, subjects, 14, random).map((t) => ({ type: 'subject', key: t.key, value: t.label })),
+    ...chosen.map((t) => ({ type: 'subject', key: t.key, value: t.label })),
     ...draw(people, 1, authors, 8, random).map((a) => ({ type: 'author', key: a.key, value: a.label })),
   ];
 }
@@ -922,11 +944,12 @@ export function recommendationUrl(query, { lang = '', limit = 30 } = {}) {
 // The candidates from the searches, ranked by how well they match the
 // profile. Left out: books on the list, those turned down and, with
 // onlyLanguage, those without an edition in the language of the search. At
-// most perAuthor books by one author. Each comes with why: because (ids of
-// the books of the list it is most like), topics (subjects shared, the
-// strongest first) and sameAuthor. results: [{ query, books }], books as
-// from parseBooks.
-export function rankRecommendations(results, profile, items, dismissed = {}, { max = RECOMMENDATIONS, perAuthor = 2, onlyLanguage = false } = {}) {
+// most perAuthor books by one author, and perBook most like one book of the
+// list before the others get their turn. Each comes with why: because (ids
+// of the books of the list it is most like: by the same author, then
+// sharing most subjects), topics (subjects shared, the strongest first) and
+// sameAuthor. results: [{ query, books }], books as from parseBooks.
+export function rankRecommendations(results, profile, items, dismissed = {}, { max = RECOMMENDATIONS, perAuthor = 2, perBook = 3, onlyLanguage = false } = {}) {
   const top = (map) => Math.max(0, ...[...map.values()].map((e) => e.weight)) || 1;
   const maxTerm = top(profile.terms);
   const maxAuthor = top(profile.authors);
@@ -959,25 +982,37 @@ export function rankRecommendations(results, profile, items, dismissed = {}, { m
     const quality = book.ratings?.count >= 5 ? 0.15 * (book.ratings.average - 3.5) : 0;
     const score = subjectScore + authorScore + 0.25 * (queries.length - 1) + 0.1 * Math.log10(1 + readers) + quality;
     const topics = shared.filter((t) => t.weight > 0).sort(byWeight);
-    const because = [];
-    for (const [id] of [...(author?.weight > 0 ? author.books : []), ...topics.flatMap((t) => t.books)]) {
-      if (!because.includes(id)) because.push(id);
-      if (because.length >= 2) break;
-    }
+    const like = new Map();
+    for (const t of topics) for (const [id, w] of t.books) like.set(id, (like.get(id) ?? 0) + w);
+    // Books by the same author before any other.
+    if (author?.weight > 0) for (const [id, w] of author.books) like.set(id, (like.get(id) ?? 0) + 1000 * w);
+    const because = [...like]
+      .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+      .slice(0, 2)
+      .map(([id]) => id);
     const { otherLanguage, readers: _r, ratings: _q, ...kept } = book;
     out.push({ book: kept, score: Math.round(score * 1000) / 1000, because, topics: topics.slice(0, 3).map((t) => t.label), sameAuthor: author?.weight > 0 });
   }
   out.sort((a, b) => b.score - a.score || (a.book.url < b.book.url ? -1 : 1));
   const perName = new Map();
-  return out
-    .filter((r) => {
-      const name = fold(String(r.book.author ?? '').split(', ')[0]).trim();
-      const n = perName.get(name) ?? 0;
-      if (name && n >= perAuthor) return false;
-      perName.set(name, n + 1);
-      return true;
-    })
-    .slice(0, max);
+  const perSeed = new Map();
+  const nameOf = (r) => fold(String(r.book.author ?? '').split(', ')[0]).trim();
+  const fits = (r) => !nameOf(r) || (perName.get(nameOf(r)) ?? 0) < perAuthor;
+  const kept = [];
+  const take = (r) => {
+    const name = nameOf(r);
+    if (name) perName.set(name, (perName.get(name) ?? 0) + 1);
+    if (r.because[0]) perSeed.set(r.because[0], (perSeed.get(r.because[0]) ?? 0) + 1);
+    kept.push(r);
+  };
+  const later = [];
+  for (const r of out) {
+    if (!fits(r)) continue;
+    if ((perSeed.get(r.because[0]) ?? 0) >= perBook) later.push(r);
+    else take(r);
+  }
+  for (const r of later) if (fits(r)) take(r);
+  return kept.slice(0, max);
 }
 
 // A recommended book turned down (at > 0) or taken back (at < 0); the

@@ -1264,6 +1264,23 @@ body.dropping main {
   cursor: pointer;
 }
 
+.recs-period {
+  display: grid;
+  gap: 2px;
+  padding-top: 6px;
+}
+
+.recs-period label {
+  font-size: 0.9rem;
+}
+
+.recs-period input {
+  width: 100%;
+  margin: 4px 0;
+  accent-color: var(--accent);
+}
+
 .recs-count {
+  min-height: 1lh;
   margin: 2px 0 4px;
 }

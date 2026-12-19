@@ -718,6 +718,12 @@ test('the books recommendations come from: added or read lately, with a tag', ()
   assert.deepEqual(ids({ date: 'read', days: 0 }), [old.id, read.id, tagged.id, undated.id]);
   assert.deepEqual(ids({ tag: 'sf' }), [tagged.id]);
   assert.deepEqual(ids({ date: 'added', days: 30, tag: 'sf' }), []);
+  // At least a rating; a Goodreads one in the note counts.
+  S.updateItem(doc, read.id, { rating: 4 }, now);
+  S.updateItem(doc, tagged.id, { note: '★★★☆☆ (3/5)' }, now);
+  assert.deepEqual(ids({ rating: 5 }), [old.id]);
+  assert.deepEqual(ids({ rating: 4 }), [old.id, read.id]);
+  assert.deepEqual(ids({ rating: 3, date: 'read', days: 90 }), [read.id, tagged.id]);
   assert.deepEqual(S.recommendationSeeds(S.recommendationBooks(doc.items, { date: 'read', days: 90 }, now)).map((i) => i.id), [read.id, tagged.id]);
 });
 
@@ -765,7 +771,13 @@ test('the taste profile: subjects and authors weighted by ratings, with the book
   const { profile, solaris, eden, romance } = tasteFixture();
   const sf = profile.terms.get('science fiction');
   assert.equal(sf.label, 'Science fiction');
-  assert.ok(Math.abs(sf.weight - (3 / Math.sqrt(3) + 2 / Math.sqrt(3))) < 1e-9);
+  assert.ok(Math.abs(sf.weight - (3 / 3 + 2 / 3)) < 1e-9);
+  // A book counts as much whatever the number of its subjects.
+  const many = S.tasteProfile([solaris, eden], (i) => (i.id === solaris.id ? Array.from({ length: 12 }, (_, k) => `Temat ${k}`) : ['Jeden']), () => 1);
+  const total = (id) => [...many.terms.values()].reduce((sum, t) => sum + (t.books.find(([b]) => b === id)?.[1] ?? 0), 0);
+  assert.ok(Math.abs(total(solaris.id) - 1) < 1e-9);
+  assert.ok(total(eden.id) <= 1);
+  assert.deepEqual(profile.books.get(solaris.id).terms, ['science fiction', 'planets', 'polish fiction']);
   assert.deepEqual(sf.books.map(([id]) => id), [solaris.id, eden.id]);
   assert.ok(profile.terms.get('love stories').weight < 0);
   assert.deepEqual(profile.terms.get('love stories').books, []);
@@ -774,24 +786,27 @@ test('the taste profile: subjects and authors weighted by ratings, with the book
   assert.equal(profile.terms.has('romance'), true);
   // Books like one: every subject of that book alone.
   const one = S.tasteProfile([romance], () => ['Love stories'], () => 1);
-  assert.equal(one.terms.get('love stories').weight, 1);
+  assert.ok(Math.abs(one.terms.get('love stories').weight - 1 / 3) < 1e-9);
 });
 
-test('the searches: the strongest subjects first, then a weighted draw; authors of loved books', () => {
+test('the searches: the strongest subject, then one of each book drawn by weight; authors of loved books', () => {
   const { profile } = tasteFixture();
   const qs = S.recommendationQueries(profile, { subjects: 3, random: () => 0 });
   assert.deepEqual(
     qs.map((q) => [q.type, q.value]),
     [
       ['subject', 'Polish fiction'],
-      ['subject', 'Science fiction'],
-      ['subject', 'Planets'],
+      ['subject', 'Science fiction'], // Solaris
+      ['subject', 'Space ships'], // Eden
       ['author', 'Stanisław Lem'],
     ],
   );
-  // Another draw gives another third subject; negative ones never come.
+  // Another draw takes other books first, the less liked too; negative
+  // subjects never come.
   const other = S.recommendationQueries(profile, { subjects: 3, random: () => 0.99 });
-  assert.notEqual(other[2].value, 'Planets');
+  assert.equal(other[1].value, 'Detective and mystery stories');
+  // More searches than books: the strongest subjects left.
+  assert.equal(S.recommendationQueries(profile, { subjects: 5, random: () => 0 }).filter((q) => q.type === 'subject').length, 5);
   assert.equal(S.recommendationQueries(profile, { subjects: 10 }).some((q) => q.value === 'Love stories'), false);
   const u = new URL(S.recommendationUrl(qs[0], { lang: 'pl' }));
   assert.equal(u.searchParams.get('subject'), 'Polish fiction');
@@ -817,6 +832,7 @@ test('recommendations: ranked by the profile, without books on the list, turned 
           ol(14, 'Niezwyciężony', 'Stanisław Lem', ['Science fiction']),
           ol(15, 'Cyberiada', 'Stanisław Lem', ['Science fiction']),
           ol(16, 'Odrzucona', 'Ktoś', ['Science fiction']),
+          ol(18, 'Statki', 'Ktoś Piąty', ['Space ships']),
         ],
       }),
     },
@@ -844,6 +860,11 @@ test('recommendations: ranked by the profile, without books on the list, turned 
   assert.equal(diuna.sameAuthor, false);
   assert.deepEqual(diuna.topics, ['Science fiction', 'Planets']);
   assert.deepEqual(S.rankRecommendations(results, profile, doc.items, doc.dismissed, { max: 1 }).length, 1);
+  assert.deepEqual(recs.find((r) => r.book.title === 'Statki').because, [eden.id]);
+  // Like one book of the list at most perBook times before the others.
+  const spread = S.rankRecommendations(results, profile, doc.items, doc.dismissed, { perBook: 1 });
+  assert.deepEqual(spread.slice(0, 2).map((r) => r.because[0]), [solaris.id, eden.id]);
+  assert.equal(spread.length, recs.length);
   // A book found only in another language than the one asked for goes.
   const foreign = [{ query: results[0].query, books: [{ ...results[0].books[1], otherLanguage: true }] }];
   assert.equal(S.rankRecommendations(foreign, profile, doc.items, {}, { onlyLanguage: true }).length, 0);
