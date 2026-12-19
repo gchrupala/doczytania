@@ -19,7 +19,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '38';
+const VERSION = '39';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -812,6 +812,25 @@ async function saveLlmKey(provider, keyInput, model) {
   }
 }
 
+// A model chosen after the key was saved must be on the account too (a
+// model in preview may not be); if not, the one before comes back.
+async function checkLlmModel(before) {
+  const { provider, key, model } = llm ?? {};
+  if (!model || model === before) return;
+  let models;
+  try {
+    const check = S.llmKeyCheck(provider, key);
+    models = await llmFetch(check.url, { headers: check.headers });
+  } catch {
+    return; // the search will tell
+  }
+  if (S.llmHasModel(models, model) || llm?.model !== model) return;
+  llm = S.parseLlmConfig({ ...llm, model: before });
+  saveLlm();
+  render();
+  toast(`Na tym koncie nie ma modelu ${llmModelName(model)}.`);
+}
+
 function writeSubjects(all) {
   const kept = Object.entries(all)
     .filter(([, v]) => v && Number.isFinite(v.at) && Array.isArray(v.subjects))
@@ -1251,7 +1270,7 @@ function llmNote(r) {
     r.unknown ? `nieznalezione w Open Library${r.lang ? ' w tym języku' : ''}: ${r.unknown}` : '',
   ].filter(Boolean);
   const cut = r.cut ? ' Odpowiedź modelu była ucięta: są książki, które zdążył opisać.' : '';
-  return `${esc(llmModelName(r.model))}, ${esc(ago(r.at))}${took}${cost}. ${llmProviderOf(r.model).model} polecił ${countText(r.asked, 'book')}${left.length ? `; ${left.join('; ')}` : ''}.${cut} „Szukaj innych” pomija to, co już polecił.`;
+  return `${esc(llmModelName(r.model))}, ${esc(ago(r.at))}${took}${cost}. ${llmProviderOf(r.model).model} polecił ${r.asked} ${plural(r.asked, 'książkę', 'książki', 'książek')}${left.length ? `; ${left.join('; ')}` : ''}.${cut} „Szukaj innych” pomija to, co już polecił.`;
 }
 
 // A title without its subtitle, at most about 50 characters.
@@ -1527,8 +1546,8 @@ function settingsView() {
 const LLM_NOTES = {
   'claude-opus-5-5': ' (najlepszy)',
   'claude-haiku-5-5': ' (najtańszy)',
-  'mistral-large-latest': ' (lepszy, wolniejszy)',
-  'mistral-small-latest': ' (szybki, tańszy)',
+  'mistral-large-4-0': ' (największy, wolny)',
+  'mistral-5-flash': ' (najnowszy, tańszy)',
 };
 const LLM_PROVIDER_ORDER = ['mistral', 'anthropic'];
 function llmSection() {
@@ -2690,8 +2709,10 @@ app.addEventListener('change', (e) => {
     Object.assign(ui, { llmProvider: e.target.value, llmKey: document.getElementById('llm-key')?.value ?? '', llmModel: null, llmError: '' });
     render();
   } else if (what === 'model' && llm) {
+    const before = llm.model;
     llm = S.parseLlmConfig({ ...llm, model: e.target.value });
     saveLlm();
+    checkLlmModel(before);
   }
 });
 

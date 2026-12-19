@@ -1147,8 +1147,12 @@ export const LLM_MODELS = [
   { id: 'claude-opus-5-5', provider: 'anthropic', name: 'Claude Opus 5.5', price: [4, 20], fallbacks: true },
   { id: 'claude-sonnet-5-5', provider: 'anthropic', name: 'Claude Sonnet 5.5', price: [2, 10], fallbacks: true },
   { id: 'claude-haiku-5-5', provider: 'anthropic', name: 'Claude Haiku 5.5', price: [0.1, 0.5], fallbacks: false },
-  { id: 'mistral-large-latest', provider: 'mistral', name: 'Mistral Large', price: [0.7, 2.1], reasoning: 'low', maxTokens: 16000 },
-  { id: 'mistral-small-latest', provider: 'mistral', name: 'Mistral Small', price: [0.15, 0.6], reasoning: 'none', maxTokens: 4000 },
+  // Mistral by version: the "-latest" aliases are not documented for the
+  // newest ones. Both reason; "low" is the least Large 4 takes, and a model
+  // that refuses the field gets the request again without it (app.js).
+  // was: the ids kept before, on the device.
+  { id: 'mistral-large-4-0', provider: 'mistral', name: 'Mistral Large 4', price: [0.7, 2.1], reasoning: 'low', maxTokens: 16000, was: ['mistral-large-latest'] },
+  { id: 'mistral-5-flash', provider: 'mistral', name: 'Mistral 5 Flash', price: [0.21, 0.6], reasoning: 'low', maxTokens: 16000, was: ['mistral-small-latest'] },
 ];
 export const llmModels = (provider) => LLM_MODELS.filter((m) => m.provider === provider);
 export const llmModel = (id) => LLM_MODELS.find((m) => m.id === id) ?? LLM_MODELS[0];
@@ -1164,7 +1168,7 @@ export function parseLlmConfig(raw) {
   if (!llmKeyLooksRight(key)) return null;
   const provider = Object.hasOwn(LLM_PROVIDERS, raw.provider ?? '') ? raw.provider : 'anthropic';
   const models = llmModels(provider);
-  return { provider, key, model: (models.find((m) => m.id === raw.model) ?? models[0]).id };
+  return { provider, key, model: (models.find((m) => m.id === raw.model || m.was?.includes(raw.model)) ?? models[0]).id };
 }
 // A key as pasted: one word of at least 20 letters, digits, "-" and "_".
 export const llmKeyLooksRight = (key) => /^[\w-]{20,300}$/.test(String(key ?? '').trim());
