@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '23';
+const VERSION = '24';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -43,9 +43,8 @@ const KIND_MANY = {
 // Libreria: the same app and data as a home library, with books only,
 // recommendations of books like them and a look of its own (libreria.css,
 // under <html data-skin="libreria">). Chosen in the settings, on this
-// device (prefs.skin; index.html sets the attribute before the first paint),
-// or always at libreria.html (data-skin-fixed). See applySkin.
-const SKIN_FIXED = 'skinFixed' in document.documentElement.dataset;
+// device (prefs.skin; index.html sets the attribute before the first
+// paint). See applySkin.
 let SKIN = '';
 let APP_NAME = 'Doczytania';
 const isBook = (i) => S.kindOf(i) === 'book';
@@ -93,13 +92,12 @@ let listPrefs = prefs;
 // The page's look, colours, icon and filters for the skin chosen.
 const pageLook = [...document.querySelectorAll('meta[name="theme-color"], link[rel="icon"]')].map((el) => [el, el.content ?? el.href]);
 function applySkin() {
-  SKIN = SKIN_FIXED || prefs.skin === 'libreria' ? 'libreria' : '';
+  SKIN = prefs.skin === 'libreria' ? 'libreria' : '';
   APP_NAME = SKIN ? 'Libreria' : 'Doczytania';
   if (SKIN) prefs.libreria = { status: 'unread', tag: '', ...(prefs.libreria && typeof prefs.libreria === 'object' ? prefs.libreria : {}), kinds: [] };
   listPrefs = SKIN ? prefs.libreria : prefs;
   if (SKIN) document.documentElement.dataset.skin = SKIN;
   else delete document.documentElement.dataset.skin;
-  if (SKIN_FIXED) return; // libreria.html has its own
   for (const [el, original] of pageLook) {
     if (el.tagName === 'META') el.content = SKIN ? (el.media.includes('dark') ? '#13201c' : '#f2ebdd') : original;
     else el.href = SKIN ? new URL('icons/libreria.svg', location.href).href : original;
@@ -1121,7 +1119,6 @@ function settingsView() {
 
 // The look of the app on this device: Doczytania or Libreria.
 function skinSection() {
-  if (SKIN_FIXED) return '';
   const option = (value, title, about) =>
     `<label class="skin-option"><input type="radio" name="skin" value="${value}"${SKIN === value ? ' checked' : ''}>
       <span><strong>${title}</strong><br><span class="field-note">${about}</span></span></label>`;
@@ -1131,7 +1128,7 @@ function skinSection() {
         ${option('', 'Doczytania', 'Wszystkie linki: artykuły, PDF-y, wideo, książki.')}
         ${option('libreria', 'Libreria', 'Tylko książki, z polecaniem podobnych. Mięta, beż i złoto, krój EB Garamond.')}
       </div>
-      <p class="field-note">Na tym urządzeniu. Dane, synchronizacja i półki są te same. Librerię można też zainstalować jako osobną aplikację z adresu <a href="libreria.html">libreria.html</a>.</p>
+      <p class="field-note">Na tym urządzeniu. Dane, synchronizacja i półki są te same.</p>
     </section>`;
 }
 
@@ -1140,7 +1137,7 @@ function libreriaSection() {
       <h2>Libreria</h2>
       <p><strong>Dodawanie:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki” (albo Enter). Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Link do książki (np. z Lubimyczytać albo Goodreads) też możesz wkleić w to pole.</p>
       <p><strong>Polecane</strong> (gwiazdki u góry): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i ich autorów. Niska ocena odsuwa podobne książki. Odrzuconą krzyżykiem książkę aplikacja więcej nie poleci, także na innych urządzeniach. Polecenia do jednej książki: „Podobne książki” w jej edycji.</p>
-      <p>Libreria to Doczytania w innej szacie: te same dane i ta sama synchronizacja, tylko książki. ${SKIN_FIXED ? '<a href="./">Wszystkie linki są w Doczytaniach</a>.' : 'Wszystkie linki wrócą po wybraniu wyglądu Doczytania wyżej.'}</p>
+      <p>Libreria to Doczytania w innej szacie: te same dane i ta sama synchronizacja, tylko książki. Wszystkie linki wrócą po wybraniu wyglądu Doczytania wyżej.</p>
     </section>`;
 }
 

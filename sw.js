@@ -3,7 +3,7 @@
 // Bump VERSION with every change to the app files. The browser then installs
 // this worker again with the new files, and the page reloads into them
 // (see the controllerchange handler in js/app.js).
-const VERSION = 'v26';
+const VERSION = 'v27';
 const PREFIX = 'doczytania-app-';
 const APP_CACHE = `${PREFIX}${VERSION}`;
 const APP_FILES = [
@@ -21,12 +21,8 @@ const APP_FILES = [
   'icons/icon.svg',
   'icons/icon-192.png',
   'icons/apple-touch-icon.png',
-  'libreria.html',
   'libreria.css',
-  'libreria.webmanifest',
   'icons/libreria.svg',
-  'icons/libreria-192.png',
-  'icons/libreria-apple-touch-icon.png',
   'fonts/eb-garamond-latin-wght-normal.woff2',
   'fonts/eb-garamond-latin-ext-wght-normal.woff2',
   'fonts/eb-garamond-latin-wght-italic.woff2',
@@ -114,9 +110,8 @@ self.addEventListener('fetch', (event) => {
   // Static shelf pages and their files (built by tools/build-site.mjs) change
   // with every publish: always from the network.
   if (url.pathname.startsWith(new URL('polka/', self.registration.scope).pathname)) return;
-  // The shelf page and Libreria (the app in another look) are pages of their
-  // own; every other page is the app.
-  const page = url.pathname.endsWith('/polka.html') ? 'polka.html' : url.pathname.endsWith('/libreria.html') ? 'libreria.html' : './';
+  // The shelf page is a page of its own; every other page is the app.
+  const page = url.pathname.endsWith('/polka.html') ? 'polka.html' : './';
   const key = request.mode === 'navigate' ? new URL(page, self.registration.scope).href : request;
   event.respondWith(staleWhileRevalidate(request, key));
 });
