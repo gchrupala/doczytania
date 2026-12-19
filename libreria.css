@@ -224,12 +224,12 @@
 }
 
 :root[data-skin='libreria'] .item.rec {
-  grid-template-columns: 1fr;
+  grid-template-columns: 1fr auto;
 }
 
 :root[data-skin='libreria'] .item.rec.with-cover {
-  grid-template-columns: 72px 1fr;
-  gap: 4px 14px;
+  grid-template-columns: 72px 1fr auto;
+  gap: 4px 12px;
 }
 
 :root[data-skin='libreria'] .item.rec .item-cover {
@@ -244,11 +244,7 @@
 }
 
 :root[data-skin='libreria'] .rec-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
+  margin-top: 6px;
 }
 
 :root[data-skin='libreria'] .recs-more {

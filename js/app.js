@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '24';
+const VERSION = '25';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -395,9 +395,12 @@ function notices() {
 }
 
 function listView() {
-  const tool = SKIN
-    ? `<button class="icon-btn" type="button" data-action="recs" title="Polecane" aria-label="Polecane">${ICON.spark}</button>`
-    : `<button class="icon-btn" type="button" data-action="pick-pdf" title="Dodaj plik PDF" aria-label="Dodaj plik PDF">${ICON.file}</button>`;
+  // Recommendations once there are books; PDFs only in Doczytania.
+  const recs = SKIN || doc.items.some(isBook)
+    ? `<button class="icon-btn" type="button" data-action="recs" title="Polecane książki" aria-label="Polecane książki">${ICON.spark}</button>`
+    : '';
+  const pdf = SKIN ? '' : `<button class="icon-btn" type="button" data-action="pick-pdf" title="Dodaj plik PDF" aria-label="Dodaj plik PDF">${ICON.file}</button>`;
+  const tool = recs + pdf;
   const placeholder = SKIN ? 'Szukaj na półce albo książki' : 'Szukaj albo wklej link';
   return `<header class="bar">
       <h1>${APP_NAME}</h1>
@@ -453,7 +456,9 @@ function results() {
   const addHint = pasted
     ? `<p class="add-hint">${known ? 'Ten link już jest na liście. „Dodaj” przywróci go do przeczytania.' : SKIN ? 'To jest link. Naciśnij „Dodaj”, żeby zapisać go jako książkę.' : 'To jest link. Naciśnij „Dodaj”, żeby go zapisać.'}</p>`
     : '';
-  const teaser = SKIN && all.length && !ui.query
+  // In Doczytania, while only books are shown.
+  const onlyBooks = SKIN || (listPrefs.kinds.length === 1 && listPrefs.kinds[0] === 'book');
+  const teaser = onlyBooks && all.some(isBook) && !ui.query
     ? `<button type="button" class="recs-teaser" data-action="recs">${ICON.spark}<span>Polecane: książki podobne do Twoich</span></button>`
     : '';
   return `${addHint}${booksBlock()}${teaser}<div class="tabs" role="tablist">${tabs}</div>${filters}${body}`;
@@ -819,7 +824,7 @@ function recsView() {
   const r = ui.recs;
   const seed = ui.recsSeed ? doc.items.find((i) => i.id === ui.recsSeed) : null;
   const intro = seed
-    ? `<p class="recs-intro">Książki podobne do „${esc(S.titleOf(seed))}”: o tym samym i tego samego autora. <button type="button" class="link" data-action="recs-all">Polecane do całej półki</button></p>`
+    ? `<p class="recs-intro">Książki podobne do „${esc(S.titleOf(seed))}”: o tym samym i tego samego autora. <button type="button" class="link" data-action="recs-all">${SKIN ? 'Polecane do całej półki' : 'Polecane do wszystkich książek'}</button></p>`
     : '<p class="recs-intro">Książki podobne do Twoich: o tym samym co te, które oceniasz najwyżej, i tych samych autorów. Niska ocena odsuwa podobne książki.</p>';
   const langs = prefs.bookLangs.length
     ? `<div class="chips book-langs" role="group" aria-label="Język wydania"><span class="chips-label">Wydane:</span>${['', ...prefs.bookLangs]
@@ -831,8 +836,8 @@ function recsView() {
     : '';
   const find = (label, primary = false) => `<button class="btn${primary ? ' primary' : ''}" type="button" data-action="recs-find">${ICON.spark} ${label}</button>`;
   let body;
-  if (!listItems().length) {
-    body = '<p class="empty">Na półce nie ma jeszcze książek. Dodaj kilka i oceń te przeczytane, a Libreria poleci podobne.</p>';
+  if (!doc.items.some(isBook)) {
+    body = `<p class="empty">Na ${SKIN ? 'półce' : 'liście'} nie ma jeszcze książek. Dodaj kilka i oceń te przeczytane, a ${APP_NAME} ${SKIN ? 'poleci' : 'polecą'} podobne.</p>`;
   } else if (!r) {
     body = `<div class="row">${find('Znajdź książki dla mnie', true)}</div>
       <p class="field-note">Tytuły i autorzy Twoich książek trafią do Open Library dopiero po naciśnięciu przycisku.</p>`;
@@ -880,20 +885,23 @@ function recView(rec, index, withBooks) {
     ? `<img class="item-cover" src="${esc(book.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
     : '';
   const actions = onList
-    ? `<p class="item-state">Jest na półce${onList.status === 'read' ? ' (przeczytana)' : ''}.</p>`
+    ? `<p class="item-state">Jest na ${SKIN ? 'półce' : 'liście'}${onList.status === 'read' ? ' (przeczytana)' : ''}.</p>`
     : `<div class="rec-actions">
         <button type="button" class="btn small primary" data-action="rec-add">Chcę przeczytać</button>
         <button type="button" class="btn small" data-action="rec-read">Przeczytana</button>
-        <button type="button" class="icon-btn small" data-action="rec-dismiss" aria-label="Nie dla mnie: „${esc(book.title)}”" title="Nie dla mnie">${ICON.close}</button>
       </div>`;
+  const dismiss = onList
+    ? ''
+    : `<button type="button" class="icon-btn small rec-dismiss" data-action="rec-dismiss" aria-label="Nie dla mnie: „${esc(book.title)}”" title="Nie dla mnie">${ICON.close}</button>`;
   return `<li class="item rec${cover ? ' with-cover' : ''}" data-rec="${index}">
     ${cover}
     <div class="item-body">
       <a class="item-title" href="${esc(book.url)}" target="_blank" rel="noopener noreferrer">${esc(book.title)}</a>
       ${info ? `<p class="item-info">${info}</p>` : ''}
       ${why.length ? `<p class="rec-why">${why.join(' · ')}</p>` : ''}
-      ${actions}
     </div>
+    ${dismiss}
+    ${actions}
   </li>`;
 }
 
@@ -976,7 +984,7 @@ function renderSheet() {
     ${link}
     ${page}
     ${textNote}
-    ${SKIN && isBook(item) ? `<div class="row"><button type="button" class="btn small similar" data-action="recs-similar">${ICON.spark} Podobne książki</button></div>` : ''}
+    ${isBook(item) ? `<div class="row"><button type="button" class="btn small similar" data-action="recs-similar">${ICON.spark} Podobne książki</button></div>` : ''}
     <label for="f-title">Tytuł</label>
     <input id="f-title" name="title" type="text" value="${esc(item.title)}" placeholder="${esc(meta?.title || item.file?.name || S.prettyUrl(item.url))}">
     <label for="f-tags">Tagi <span class="hint">(oddzielone przecinkami)</span></label>
@@ -1102,6 +1110,7 @@ function settingsView() {
       <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
       <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
       <p><strong>Książki:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki”. Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Nad wynikami wybierasz język wydania spośród języków ustawionych niżej.</p>
+      <p><strong>Polecane książki</strong> (gwiazdki u góry, gdy na liście są książki): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i tych samych autorów. „Podobne książki” w edycji książki szuka podobnych do niej. Odrzuconej krzyżykiem książki aplikacja więcej nie poleci.</p>
       <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
     </section>`}
     ${booksSection()}
@@ -1403,7 +1412,7 @@ window.addEventListener('popstate', () => {
   const wasReader = ui.view === 'reader' || ui.view === 'recs';
   if (screen === 'list') ui.view = 'list';
   else if (screen === 'settings') ui.view = 'settings';
-  else if (screen === 'recs' && SKIN) ui.view = 'recs';
+  else if (screen === 'recs') ui.view = 'recs';
   else if (screen === 'reader' && readerItem()) ui.view = 'reader';
   render();
   if (wasReader && ui.view === 'list') window.scrollTo(0, ui.listScroll);

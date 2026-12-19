@@ -20,6 +20,7 @@ Libreria to Doczytania w innej szacie, jako domowa biblioteka: tylko książki, 
 - **Dodawanie:** tytuł albo autor w polu wyszukiwania i „Szukaj książki” (albo Enter), jak wyżej. Wklejony link zapisuje się jako książka.
 - **Polecane** (gwiazdki u góry albo pasek nad listą): książki z Open Library podobne do tych na liście. Aplikacja sprawdza w Open Library tematy Twoich książek (najwyżej 24: najwyżej ocenione, potem przeczytane i do przeczytania), składa z nich profil (5 gwiazdek waży najwięcej, 1–2 gwiazdki odsuwają podobne książki), szuka książek pod najmocniejszymi tematami i autorami i układa je według zgodności z profilem i liczby czytelników. Przy każdej widać, do czego jest podobna i jakie tematy łączą. „Chcę przeczytać” dodaje ją do przeczytania, „Przeczytana” od razu pyta o ocenę, krzyżyk ją odrzuca: nie wróci, także na innych urządzeniach. „Szukaj innych” losuje część tematów od nowa. Można zawęzić do książek wydanych w jednym z języków z ustawień.
 - **Podobne do jednej książki:** „Podobne książki” w edycji książki.
+- **W wyglądzie Doczytania** polecenia też działają, gdy na liście są książki: gwiazdki u góry, pasek nad listą po wybraniu filtra „Książki” i „Podobne książki” w edycji książki. Profil i polecenia są te same.
 - Do Open Library trafiają tytuły i autorzy książek z listy, a potem tematy i autorzy, dopiero po naciśnięciu przycisku. Tematy książek i ostatnie polecenia zostają na urządzeniu; odrzucone książki są w danych (`dismissed`), żeby każde urządzenie o nich wiedziało.
 
 ## Półki

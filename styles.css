@@ -1156,3 +1156,91 @@ body.dropping main {
   margin: 2px 0 0;
   accent-color: var(--accent);
 }
+
+/* ---------- recommended books ---------- */
+
+.btn {
+  gap: 6px;
+}
+
+.btn svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.recs-teaser {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.recs-teaser svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.recs-intro {
+  margin: 4px 4px 10px;
+  color: var(--muted);
+}
+
+.item.rec {
+  grid-template-columns: 1fr auto;
+}
+
+.item.rec.with-cover {
+  grid-template-columns: 64px 1fr auto;
+  gap: 4px 12px;
+}
+
+.rec-dismiss {
+  margin-top: -6px;
+}
+
+/* The buttons under the text and the close button, next to the cover. */
+.item.rec .item-cover {
+  grid-row: span 2;
+}
+
+.item.rec > .rec-actions,
+.item.rec > .item-state {
+  grid-column: -3 / -1;
+}
+
+.item.rec .item-cover {
+  width: 64px;
+}
+
+.rec-why {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-style: italic;
+}
+
+.rec-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.recs-more {
+  justify-content: center;
+  margin-top: 18px;
+}
+
+.recs-more + .field-note {
+  text-align: center;
+}
