@@ -15,7 +15,7 @@ Adres: https://grzegorz.chrupala.me/doczytania/ (GitHub Pages; `gchrupala.github
 
 ## Libreria
 
-Libreria to Doczytania w innej szacie, jako domowa biblioteka: tylko książki, w kolorach mięty, beżu i złota, krojem EB Garamond. Te same dane, ta sama synchronizacja i te same półki; książka dodana w Librerii jest w Doczytaniach (rodzaj „Książka”) i odwrotnie. Adres: `https://grzegorz.chrupala.me/doczytania/libreria.html`; da się ją zainstalować jako osobną aplikację, obok Doczytań.
+Libreria to Doczytania w innej szacie, jako domowa biblioteka: tylko książki, w kolorach mięty, beżu i złota, krojem EB Garamond. Włącza się ją w ustawieniach („Wygląd” → Libreria), osobno na każdym urządzeniu. Te same dane, ta sama synchronizacja i te same półki; książka dodana w Librerii jest w Doczytaniach (rodzaj „Książka”) i odwrotnie. Jest też zawsze pod adresem `https://grzegorz.chrupala.me/doczytania/libreria.html`, który da się zainstalować jako osobną aplikację, obok Doczytań.
 
 - **Dodawanie:** tytuł albo autor w polu wyszukiwania i „Szukaj książki” (albo Enter), jak wyżej. Wklejony link zapisuje się jako książka.
 - **Polecane** (gwiazdki u góry albo pasek nad listą): książki z Open Library podobne do tych na liście. Aplikacja sprawdza w Open Library tematy Twoich książek (najwyżej 24: najwyżej ocenione, potem przeczytane i do przeczytania), składa z nich profil (5 gwiazdek waży najwięcej, 1–2 gwiazdki odsuwają podobne książki), szuka książek pod najmocniejszymi tematami i autorami i układa je według zgodności z profilem i liczby czytelników. Przy każdej widać, do czego jest podobna i jakie tematy łączą. „Chcę przeczytać” dodaje ją do przeczytania, „Przeczytana” od razu pyta o ocenę, krzyżyk ją odrzuca: nie wróci, także na innych urządzeniach. „Szukaj innych” losuje część tematów od nowa. Można zawęzić do książek wydanych w jednym z języków z ustawień.
@@ -68,7 +68,8 @@ npm test    # testy logiki (Node 18+)
 | Plik | Co zawiera |
 | --- | --- |
 | `index.html`, `styles.css` | strona i wygląd (jasny i ciemny motyw) |
-| `libreria.html`, `libreria.css`, `libreria.webmanifest` | Libreria: ta sama aplikacja w innej szacie, tylko książki (`data-skin="libreria"`) |
+| `libreria.css` | wygląd Librerii, tylko pod `<html data-skin="libreria">` (wybór w ustawieniach albo `libreria.html`) |
+| `libreria.html`, `libreria.webmanifest` | Libreria pod osobnym adresem, do zainstalowania obok Doczytań |
 | `fonts/` | EB Garamond (zmienna grubość, łacina i łacina rozszerzona), licencja SIL OFL w `fonts/OFL.txt` |
 | `manifest.webmanifest` | instalacja i `share_target` (odbieranie udostępnień na Androidzie) |
 | `js/store.js` | model danych: dodawanie, adresy, rodzaje, tagi, wyszukiwanie, łączenie kopii, książki z Open Library i polecanie podobnych |

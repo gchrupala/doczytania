@@ -1,4 +1,5 @@
-/* Libreria (libreria.html): Doczytania as a home library, over styles.css.
+/* Libreria: Doczytania as a home library, over styles.css, for
+   <html data-skin="libreria"> (chosen in the settings, or libreria.html).
    Mint, beige and gold; EB Garamond (fonts/, SIL Open Font License,
    fonts/OFL.txt), the Latin and Latin Extended subsets (Polish letters). */
 
@@ -42,7 +43,7 @@
     U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
-:root {
+:root[data-skin='libreria'] {
   --bg: #f2ebdd; /* beige */
   --surface: #fbf7ef; /* cream */
   --text: #2a2a25;
@@ -64,7 +65,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root[data-skin='libreria'] {
     --bg: #13201c;
     --surface: #1a2b26;
     --text: #efe7d6;
@@ -84,7 +85,7 @@
   }
 }
 
-body {
+:root[data-skin='libreria'] body {
   background:
     radial-gradient(ellipse 120% 60% at 50% -10%, color-mix(in srgb, var(--accent-soft) 55%, transparent), transparent 70%) no-repeat,
     var(--bg);
@@ -94,16 +95,16 @@ body {
 
 /* ---------- top bar ---------- */
 
-.bar {
+:root[data-skin='libreria'] .bar {
   padding: 18px 0 12px;
 }
 
-.bar h1 {
+:root[data-skin='libreria'] .bar h1 {
   font: 500 2.1rem/1 var(--serif);
   letter-spacing: 0.03em;
 }
 
-.bar h1::after {
+:root[data-skin='libreria'] .bar h1::after {
   content: '';
   display: block;
   width: 2.6em;
@@ -113,70 +114,70 @@ body {
   background: linear-gradient(90deg, var(--gold), transparent);
 }
 
-.icon-btn:hover {
+:root[data-skin='libreria'] .icon-btn:hover {
   background: var(--accent-soft);
 }
 
-.sync-ok {
+:root[data-skin='libreria'] .sync-ok {
   color: var(--accent);
 }
 
 /* ---------- buttons ---------- */
 
-.btn {
+:root[data-skin='libreria'] .btn {
   gap: 6px;
   border-color: var(--line);
   font-size: 1rem;
 }
 
-.btn svg {
+:root[data-skin='libreria'] .btn svg {
   width: 18px;
   height: 18px;
 }
 
-.btn.primary {
+:root[data-skin='libreria'] .btn.primary {
   border-color: var(--mint-strong);
   background: var(--mint);
   color: var(--accent-text);
 }
 
-.btn.primary:hover {
+:root[data-skin='libreria'] .btn.primary:hover {
   background: var(--mint-strong);
 }
 
-.btn.small {
+:root[data-skin='libreria'] .btn.small {
   font-size: 0.95rem;
 }
 
 /* ---------- search ---------- */
 
-.search {
+:root[data-skin='libreria'] .search {
   border-color: var(--gold-soft);
   background: var(--surface);
 }
 
-.search:focus-within {
+:root[data-skin='libreria'] .search:focus-within {
   border-color: var(--mint-strong);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--mint) 40%, transparent);
 }
 
-.search input {
+:root[data-skin='libreria'] .search input {
   font-size: 1.08rem;
 }
 
-.book-search {
+:root[data-skin='libreria'] .book-search {
   font-size: 1.02rem;
 }
 
-.book-search svg {
+:root[data-skin='libreria'] .book-search svg {
   color: var(--gold);
 }
 
-.books {
+:root[data-skin='libreria'] .books {
   border-color: var(--gold-soft);
 }
 
-.books-head h2 {
+:root[data-skin='libreria'] .books-head h2 {
   font-size: 0.95rem;
   font-style: italic;
   font-weight: 500;
@@ -184,7 +185,7 @@ body {
 
 /* ---------- recommendations ---------- */
 
-.recs-teaser {
+:root[data-skin='libreria'] .recs-teaser {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -200,49 +201,49 @@ body {
   cursor: pointer;
 }
 
-.recs-teaser svg,
-.btn .spark,
-.similar svg,
-.recs-more svg {
+:root[data-skin='libreria'] .recs-teaser svg,
+:root[data-skin='libreria'] .btn .spark,
+:root[data-skin='libreria'] .similar svg,
+:root[data-skin='libreria'] .recs-more svg {
   flex: none;
   color: var(--gold);
 }
 
-.btn.primary svg {
+:root[data-skin='libreria'] .btn.primary svg {
   color: var(--gold-text);
 }
 
-.recs-teaser:hover {
+:root[data-skin='libreria'] .recs-teaser:hover {
   border-color: var(--gold);
 }
 
-.recs-intro {
+:root[data-skin='libreria'] .recs-intro {
   margin: 4px 4px 10px;
   color: var(--muted);
   font-style: italic;
 }
 
-.item.rec {
+:root[data-skin='libreria'] .item.rec {
   grid-template-columns: 1fr;
 }
 
-.item.rec.with-cover {
+:root[data-skin='libreria'] .item.rec.with-cover {
   grid-template-columns: 72px 1fr;
   gap: 4px 14px;
 }
 
-.item.rec .item-cover {
+:root[data-skin='libreria'] .item.rec .item-cover {
   width: 72px;
 }
 
-.rec-why {
+:root[data-skin='libreria'] .rec-why {
   margin: 4px 0 0;
   color: var(--gold-text);
   font-size: 0.95rem;
   font-style: italic;
 }
 
-.rec-actions {
+:root[data-skin='libreria'] .rec-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -250,55 +251,55 @@ body {
   margin-top: 10px;
 }
 
-.recs-more {
+:root[data-skin='libreria'] .recs-more {
   justify-content: center;
   margin-top: 18px;
 }
 
-.recs + .row + .field-note,
-.recs-more + .field-note {
+:root[data-skin='libreria'] .recs + .row + .field-note,
+:root[data-skin='libreria'] .recs-more + .field-note {
   text-align: center;
 }
 
 /* ---------- tabs and chips ---------- */
 
-.tabs {
+:root[data-skin='libreria'] .tabs {
   border-bottom-color: var(--gold-soft);
 }
 
-.tabs button {
+:root[data-skin='libreria'] .tabs button {
   font-size: 1.02rem;
 }
 
-.tabs button[aria-selected='true'] {
+:root[data-skin='libreria'] .tabs button[aria-selected='true'] {
   border-bottom-color: var(--gold);
 }
 
-.chip {
+:root[data-skin='libreria'] .chip {
   border-color: var(--line);
 }
 
-.chip.on {
+:root[data-skin='libreria'] .chip.on {
   border-color: var(--mint-strong);
   background: var(--accent-soft);
 }
 
 /* ---------- list ---------- */
 
-.item {
+:root[data-skin='libreria'] .item {
   border-bottom-color: var(--line);
 }
 
-.item.with-cover {
+:root[data-skin='libreria'] .item.with-cover {
   grid-template-columns: auto 56px 1fr auto;
 }
 
-.item.book.with-cover {
+:root[data-skin='libreria'] .item.book.with-cover {
   grid-template-columns: 48px 1fr auto;
 }
 
-.item-cover,
-.item.book .item-cover {
+:root[data-skin='libreria'] .item-cover,
+:root[data-skin='libreria'] .item.book .item-cover {
   width: 56px;
   border-radius: 2px 4px 4px 2px;
   background: var(--gold-soft);
@@ -307,109 +308,109 @@ body {
     inset 3px 0 0 rgb(0 0 0 / 0.08);
 }
 
-.item.book .item-cover {
+:root[data-skin='libreria'] .item.book .item-cover {
   width: 48px;
 }
 
-.item-title {
+:root[data-skin='libreria'] .item-title {
   font: 600 1.2rem/1.25 var(--serif);
 }
 
-.item-info {
+:root[data-skin='libreria'] .item-info {
   font-size: 0.95rem;
 }
 
-.item-desc,
-.item-note {
+:root[data-skin='libreria'] .item-desc,
+:root[data-skin='libreria'] .item-note {
   font-size: 1rem;
 }
 
-.item-note {
+:root[data-skin='libreria'] .item-note {
   border-left-color: var(--gold-soft);
   font-style: italic;
 }
 
-.check {
+:root[data-skin='libreria'] .check {
   border-color: var(--gold-soft);
 }
 
-.check:hover {
+:root[data-skin='libreria'] .check:hover {
   border-color: var(--mint-strong);
   color: var(--accent);
 }
 
-.check[aria-pressed='true'] {
+:root[data-skin='libreria'] .check[aria-pressed='true'] {
   border-color: var(--mint-strong);
   background: var(--mint);
   color: var(--accent-text);
 }
 
-.stars,
-.star.on {
+:root[data-skin='libreria'] .stars,
+:root[data-skin='libreria'] .star.on {
   color: var(--gold);
 }
 
-.tag {
+:root[data-skin='libreria'] .tag {
   font-size: 0.95rem;
 }
 
-.empty {
+:root[data-skin='libreria'] .empty {
   font-style: italic;
 }
 
-.empty.help {
+:root[data-skin='libreria'] .empty.help {
   font-style: normal;
 }
 
 /* ---------- sheet and settings ---------- */
 
-dialog {
+:root[data-skin='libreria'] dialog {
   background: var(--surface);
 }
 
-.sheet-head h2 {
+:root[data-skin='libreria'] .sheet-head h2 {
   font-weight: 600;
   font-size: 1.4rem;
 }
 
-.edit label,
-.edit .field-label {
+:root[data-skin='libreria'] .edit label,
+:root[data-skin='libreria'] .edit .field-label {
   font-size: 0.98rem;
 }
 
-.edit input[type='text'],
-.edit input[type='url'],
-.edit input[type='date'],
-.edit select,
-.edit textarea {
+:root[data-skin='libreria'] .edit input[type='text'],
+:root[data-skin='libreria'] .edit input[type='url'],
+:root[data-skin='libreria'] .edit input[type='date'],
+:root[data-skin='libreria'] .edit select,
+:root[data-skin='libreria'] .edit textarea {
   font-size: 1.05rem;
 }
 
-.edit input:focus,
-.edit select:focus,
-.edit textarea:focus {
+:root[data-skin='libreria'] .edit input:focus,
+:root[data-skin='libreria'] .edit select:focus,
+:root[data-skin='libreria'] .edit textarea:focus {
   border-color: var(--mint-strong);
   outline: 2px solid color-mix(in srgb, var(--mint) 45%, transparent);
 }
 
-.edit .token {
+:root[data-skin='libreria'] .edit .token {
   font-family: ui-monospace, monospace;
 }
 
-.similar {
+:root[data-skin='libreria'] .similar {
   margin-top: 4px;
 }
 
-section {
+:root[data-skin='libreria'] section {
   border: 1px solid var(--line);
 }
 
-section h2 {
+:root[data-skin='libreria'] section h2 {
   font-weight: 600;
   font-size: 1.3rem;
 }
 
-section h2::after {
+:root[data-skin='libreria'] section h2::after {
   content: '';
   display: block;
   width: 2em;
@@ -419,12 +420,16 @@ section h2::after {
   opacity: 0.7;
 }
 
-.field-note,
-.version {
+:root[data-skin='libreria'] .field-note,
+:root[data-skin='libreria'] .version {
   font-size: 0.95rem;
 }
 
-.toast {
+:root[data-skin='libreria'] .toast {
   width: max-content;
   font-size: 1.02rem;
+}
+
+:root[data-skin='libreria'] .skin-option:has(input:checked) {
+  border-color: var(--mint-strong);
 }

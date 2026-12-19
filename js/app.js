@@ -18,7 +18,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '22';
+const VERSION = '23';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -40,11 +40,14 @@ const KIND_MANY = {
   thread: 'Wpisy',
   book: 'Książki',
 };
-// Libreria (libreria.html): the same app and data as a home library, with
-// books only, recommendations of books like them and a look of its own
-// (libreria.css).
-const SKIN = document.documentElement.dataset.skin === 'libreria' ? 'libreria' : '';
-const APP_NAME = SKIN ? 'Libreria' : 'Doczytania';
+// Libreria: the same app and data as a home library, with books only,
+// recommendations of books like them and a look of its own (libreria.css,
+// under <html data-skin="libreria">). Chosen in the settings, on this
+// device (prefs.skin; index.html sets the attribute before the first paint),
+// or always at libreria.html (data-skin-fixed). See applySkin.
+const SKIN_FIXED = 'skinFixed' in document.documentElement.dataset;
+let SKIN = '';
+let APP_NAME = 'Doczytania';
 const isBook = (i) => S.kindOf(i) === 'book';
 const listItems = () => (SKIN ? doc.items.filter(isBook) : doc.items);
 
@@ -85,8 +88,24 @@ if (!prefs.bookLangs.includes(prefs.bookLang)) prefs.bookLang = '';
 // The language of the recommended books ('' for any).
 if (!prefs.bookLangs.includes(prefs.recsLang)) prefs.recsLang = '';
 // The filters of the list: Libreria keeps its own (books only).
-if (SKIN) prefs.libreria = { status: 'unread', tag: '', ...(prefs.libreria && typeof prefs.libreria === 'object' ? prefs.libreria : {}), kinds: [] };
-const listPrefs = SKIN ? prefs.libreria : prefs;
+let listPrefs = prefs;
+
+// The page's look, colours, icon and filters for the skin chosen.
+const pageLook = [...document.querySelectorAll('meta[name="theme-color"], link[rel="icon"]')].map((el) => [el, el.content ?? el.href]);
+function applySkin() {
+  SKIN = SKIN_FIXED || prefs.skin === 'libreria' ? 'libreria' : '';
+  APP_NAME = SKIN ? 'Libreria' : 'Doczytania';
+  if (SKIN) prefs.libreria = { status: 'unread', tag: '', ...(prefs.libreria && typeof prefs.libreria === 'object' ? prefs.libreria : {}), kinds: [] };
+  listPrefs = SKIN ? prefs.libreria : prefs;
+  if (SKIN) document.documentElement.dataset.skin = SKIN;
+  else delete document.documentElement.dataset.skin;
+  if (SKIN_FIXED) return; // libreria.html has its own
+  for (const [el, original] of pageLook) {
+    if (el.tagName === 'META') el.content = SKIN ? (el.media.includes('dark') ? '#13201c' : '#f2ebdd') : original;
+    else el.href = SKIN ? new URL('icons/libreria.svg', location.href).href : original;
+  }
+}
+applySkin();
 
 const ui = {
   view: 'list', // 'list' | 'settings' | 'reader' | 'recs'
@@ -1078,6 +1097,7 @@ function settingsView() {
     </header>
     ${notices()}
     ${syncSection()}
+    ${skinSection()}
     ${shelvesSection()}
     ${SKIN ? libreriaSection() : `<section>
       <h2>Dodawanie linków</h2>
@@ -1085,7 +1105,6 @@ function settingsView() {
       <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
       <p><strong>Książki:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki”. Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Nad wynikami wybierasz język wydania spośród języków ustawionych niżej.</p>
       <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
-      <p><strong>Libreria:</strong> same książki, z polecaniem podobnych, w innej szacie: <a href="libreria.html">otwórz Librerię</a>. Te same dane; można ją zainstalować jako osobną aplikację.</p>
     </section>`}
     ${booksSection()}
     ${tags.length ? tagsSection(tags) : ''}
@@ -1100,12 +1119,28 @@ function settingsView() {
     <p class="version">${APP_NAME} ${VERSION} · ${SKIN ? `książek: ${listItems().length}` : `linków: ${doc.items.length}`} · <a href="https://github.com/gchrupala/doczytania" target="_blank" rel="noopener">kod</a></p>`;
 }
 
+// The look of the app on this device: Doczytania or Libreria.
+function skinSection() {
+  if (SKIN_FIXED) return '';
+  const option = (value, title, about) =>
+    `<label class="skin-option"><input type="radio" name="skin" value="${value}"${SKIN === value ? ' checked' : ''}>
+      <span><strong>${title}</strong><br><span class="field-note">${about}</span></span></label>`;
+  return `<section>
+      <h2>Wygląd</h2>
+      <div class="skin-options" role="radiogroup" aria-label="Wygląd">
+        ${option('', 'Doczytania', 'Wszystkie linki: artykuły, PDF-y, wideo, książki.')}
+        ${option('libreria', 'Libreria', 'Tylko książki, z polecaniem podobnych. Mięta, beż i złoto, krój EB Garamond.')}
+      </div>
+      <p class="field-note">Na tym urządzeniu. Dane, synchronizacja i półki są te same. Librerię można też zainstalować jako osobną aplikację z adresu <a href="libreria.html">libreria.html</a>.</p>
+    </section>`;
+}
+
 function libreriaSection() {
   return `<section>
       <h2>Libreria</h2>
       <p><strong>Dodawanie:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki” (albo Enter). Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Link do książki (np. z Lubimyczytać albo Goodreads) też możesz wkleić w to pole.</p>
       <p><strong>Polecane</strong> (gwiazdki u góry): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i ich autorów. Niska ocena odsuwa podobne książki. Odrzuconą krzyżykiem książkę aplikacja więcej nie poleci, także na innych urządzeniach. Polecenia do jednej książki: „Podobne książki” w jej edycji.</p>
-      <p>Libreria to Doczytania w innej szacie: te same dane i ta sama synchronizacja, tylko książki. <a href="./">Wszystkie linki są w Doczytaniach</a>.</p>
+      <p>Libreria to Doczytania w innej szacie: te same dane i ta sama synchronizacja, tylko książki. ${SKIN_FIXED ? '<a href="./">Wszystkie linki są w Doczytaniach</a>.' : 'Wszystkie linki wrócą po wybraniu wyglądu Doczytania wyżej.'}</p>
     </section>`;
 }
 
@@ -2151,6 +2186,15 @@ const keepShelfDraft = (e) => {
   if (e.target.form?.id === 'shelf-form') ui.shelfDraft = shelfFormValues(e.target.form);
 };
 app.addEventListener('change', keepShelfDraft);
+
+app.addEventListener('change', (e) => {
+  if (e.target.name !== 'skin') return;
+  prefs.skin = e.target.value === 'libreria' ? 'libreria' : '';
+  savePrefs();
+  applySkin();
+  render();
+  toast(SKIN ? 'Libreria: tylko książki.' : 'Doczytania: wszystkie linki.');
+});
 
 app.addEventListener('change', (e) => {
   if (e.target.id !== 'lang-add' || !e.target.value) return;
