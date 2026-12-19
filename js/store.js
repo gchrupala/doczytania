@@ -932,12 +932,18 @@ export function recommendationQueries(profile, { subjects = 6, authors = 2, rand
   ];
 }
 
-// The search for a query, with lang ('' for none) as in bookSearchUrl.
+// The search for a query, with lang ('' for none): only works with an
+// edition in that language (language, a MARC code; lang alone only picks
+// the edition shown and leaves works in other languages in), that edition
+// shown.
 export function recommendationUrl(query, { lang = '', limit = 30 } = {}) {
   const value = shortText(query?.value, 100);
   if (!value) return null;
   const params = new URLSearchParams({ [query.type === 'author' ? 'author' : 'subject']: value, limit: String(limit), fields: BOOK_FIELDS });
-  if (BOOK_LANGUAGES.includes(lang)) params.set('lang', lang);
+  if (BOOK_LANGUAGES.includes(lang)) {
+    params.set('lang', lang);
+    params.set('language', MARC[lang]);
+  }
   return `${OPEN_LIBRARY}/search.json?${params}`;
 }
 

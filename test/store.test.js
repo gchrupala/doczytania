@@ -811,6 +811,9 @@ test('the searches: the strongest subject, then one of each book drawn by weight
   const u = new URL(S.recommendationUrl(qs[0], { lang: 'pl' }));
   assert.equal(u.searchParams.get('subject'), 'Polish fiction');
   assert.equal(u.searchParams.get('lang'), 'pl');
+  // Only works with a Polish edition: lang alone leaves the others in.
+  assert.equal(u.searchParams.get('language'), 'pol');
+  assert.equal(new URL(S.recommendationUrl(qs[0])).searchParams.has('language'), false);
   assert.match(u.searchParams.get('fields'), /subject/);
   assert.equal(new URL(S.recommendationUrl(qs[3])).searchParams.get('author'), 'Stanisław Lem');
   assert.equal(S.recommendationUrl({ type: 'subject', value: '  ' }), null);
