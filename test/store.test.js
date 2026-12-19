@@ -915,7 +915,6 @@ test('recommendations need subjects that say something: no school diary for a bo
   const seeds = [add(1, 'My z Jedwabnego', 'Anna Bikont', 'bikont', 5), add(2, 'Patria', 'Fernando Aramburu', 'patria', 5), add(3, 'Over the Edge of the World', 'Laurence Bergreen', 'bergreen', 4)];
   const subjectsById = Object.fromEntries(seeds.map(([i, k]) => [i.id, OL_SUBJECTS[k]]));
   const profile = S.tasteProfile(doc.items, (i) => subjectsById[i.id]);
-  assert.equal(profile.forChildren, 0);
   const ol = (n, title, author, subject) => ({ key: `/works/OL${n}W`, title, author_name: [author], subject });
   const wimpy = ol(20, 'Diary of a Wimpy Kid', 'Jeff Kinney', OL_SUBJECTS.wimpy);
   const moon = ol(21, 'Moonwalking with Einstein', 'Joshua Foer', OL_SUBJECTS.moonwalking);
@@ -932,18 +931,21 @@ test('recommendations need subjects that say something: no school diary for a bo
   ];
   const recs = S.rankRecommendations(results, profile, doc.items, {});
   const titles = recs.map((r) => r.book.title);
-  assert.equal(titles.includes('Diary of a Wimpy Kid'), false); // for children
+  assert.equal(titles.includes('Diary of a Wimpy Kid'), false); // for children, like no book of the list
   assert.equal(titles.includes('Moonwalking with Einstein'), false); // only "Memory" in common
   assert.equal(titles.includes('Saga rodu'), false); // only broad subjects
   assert.deepEqual(recs.find((r) => r.book.title === 'Sąsiedzi').because, [seeds[0][0].id]);
   assert.deepEqual(recs.find((r) => r.book.title === 'Powieść o zamachu').because, [seeds[1][0].id]);
   assert.ok(titles.includes('Los peces de la amargura')); // the same author
-  // One who reads books for children gets them.
+  // A child's book on the list (a daughter's, on the same list): books for
+  // children like it, not like the books for adults.
   const kid = book(doc, 9, { read: true, rating: 5, title: 'Mikołajek', author: 'René Goscinny' });
   subjectsById[kid.id] = ["Children's stories", 'Schools', 'Humorous stories', 'Juvenile fiction', 'Diaries', 'Friendship', 'Families'];
-  const withKids = S.tasteProfile(doc.items, (i) => subjectsById[i.id]);
-  assert.ok(withKids.forChildren >= 0.2);
-  assert.ok(S.rankRecommendations(results, withKids, doc.items, {}).some((r) => r.book.title === 'Diary of a Wimpy Kid'));
+  const mixed = S.tasteProfile(doc.items, (i) => subjectsById[i.id]);
+  assert.equal(mixed.books.get(kid.id).forChildren, true);
+  const withKids = S.rankRecommendations(results, mixed, doc.items, {});
+  assert.deepEqual(withKids.find((r) => r.book.title === 'Diary of a Wimpy Kid')?.because, [kid.id]);
+  assert.deepEqual(withKids.find((r) => r.book.title === 'Sąsiedzi').because, [seeds[0][0].id]);
 });
 
 test('books turned down stay so on every device; taking one back wins when later', () => {

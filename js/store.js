@@ -906,8 +906,6 @@ export function tasteProfile(items, subjectsOf, weightOf = bookWeight) {
   const terms = new Map();
   const authors = new Map();
   const books = new Map();
-  let young = 0;
-  let known = 0;
   const add = (map, key, label, id, w) => {
     const entry = map.get(key) ?? { key, label, weight: 0, books: [] };
     entry.weight += w;
@@ -924,16 +922,12 @@ export function tasteProfile(items, subjectsOf, weightOf = bookWeight) {
     // catalogued one does not outweigh the others. Broad subjects less.
     for (const t of found) add(terms, t.key, t.label, item.id, (w * termPrior(t.key)) / Math.max(found.length, 3));
     for (const name of authorNames(item)) add(authors, fold(name), name, item.id, w);
-    const forYoung = forChildren(subjects);
-    if (w > 0 && subjects.length) {
-      known += w;
-      if (forYoung) young += w;
-    }
-    books.set(item.id, { key: item.id, weight: w, terms: found.map((t) => t.key), form: formOf(subjects), forChildren: forYoung });
+    // Known only from subjects: no subjects, nothing to tell.
+    const young = subjects.length ? forChildren(subjects) : null;
+    books.set(item.id, { key: item.id, weight: w, terms: found.map((t) => t.key), form: formOf(subjects), forChildren: young });
   }
   for (const map of [terms, authors]) for (const e of map.values()) e.books.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-  // forChildren: the share of the liked books that are for children.
-  return { terms, authors, books, forChildren: known ? young / known : 0 };
+  return { terms, authors, books };
 }
 
 // The first `fixed` of the ranked entries, then a draw weighted by weight
@@ -1002,9 +996,10 @@ export function recommendationUrl(query, { lang = '', limit = 30 } = {}) {
 // sameAuthor. A book needs two subjects in common, one that says something:
 // not a broad one, nor one the answers of 3/4 of the searches have. Subjects
 // weigh less the more searches bring them (in q of Q: log((Q+1)/q) /
-// log(Q+1)), and fiction matches fiction, the rest the rest (otherwise 0.3). Books for children only for those who read them, or
-// by an author one likes. results: [{ query, books }], books as from
-// parseBooks.
+// log(Q+1)), and like matches like: fiction fiction, the rest the rest, books
+// for children books for children (otherwise 0.3 for each difference): a
+// school diary is like a child's book on the list, not a book on a pogrom.
+// results: [{ query, books }], books as from parseBooks.
 export function rankRecommendations(results, profile, items, dismissed = {}, { max = RECOMMENDATIONS, perAuthor = 2, perBook = 3, onlyLanguage = false } = {}) {
   const top = (map) => Math.max(0, ...[...map.values()].map((e) => e.weight)) || 1;
   const maxTerm = top(profile.terms);
@@ -1042,11 +1037,13 @@ export function rankRecommendations(results, profile, items, dismissed = {}, { m
       .map((a) => profile.authors.get(fold(a.trim())))
       .find(Boolean);
     const sameAuthor = author?.weight > 0;
-    if (!sameAuthor && forChildren(book.subjects) && !(profile.forChildren >= 0.2)) continue;
     const form = formOf(book.subjects);
+    const young = book.subjects?.length ? forChildren(book.subjects) : null;
     const fits = (id) => {
-      const f = profile.books?.get(id)?.form;
-      return !form || !f || f === form ? 1 : 0.3;
+      const b = profile.books?.get(id);
+      const sameForm = !form || !b?.form || b.form === form;
+      const sameReaders = young === null || b?.forChildren == null || b.forChildren === young;
+      return (sameForm ? 1 : 0.3) * (sameReaders ? 1 : 0.3);
     };
     const shared = [];
     const like = new Map();
