@@ -174,7 +174,8 @@ export const descriptionOf = (item) => item.meta?.description || '';
 // The author for display: page labels that are not names go, and long
 // lists (papers) are cut to the first names and "i in.".
 export function authorOf(item) {
-  const a = String(item.meta?.author ?? '').replace(/\s+/g, ' ').trim();
+  // A number after a name is page clutter (Goodreads: "Virginia Woolf 2").
+  const a = String(item.meta?.author ?? '').replace(/\s+/g, ' ').trim().replace(/(\p{L}) \d{1,3}$/u, '$1');
   if (!a || /^(about the |o )?(authors?|autor(zy|ka)?)$/i.test(a)) return '';
   if (a.length <= 60) return a;
   // Whole names when the list has separators, else whole words.
@@ -1245,15 +1246,15 @@ const languageName = (code) => {
 // published in that language. exclude: titles recommended before.
 export function llmPrompt(books, { lang = '', seed = false, exclude = [], count = LLM_RECS } = {}) {
   const lines = books.map((b, n) => {
-    const author = shortText(b.meta?.author, 150);
+    const author = shortText(authorOf(b), 150);
     const r = ratingOf(b);
     const state = [b.status === 'read' ? 'read' : 'to read', r ? `rated ${r}/5` : ''].filter(Boolean).join(', ');
     return `${n + 1}. ${shortText(titleOf(b), 200)}${author ? ` — ${author}` : ''} | ${state}`;
   });
   const before = [...new Set(exclude.map((t) => shortText(t, 200)).filter(Boolean))].slice(0, LLM_EXCLUDED);
   const rules = [
-    'Only books you are sure exist, under their original title and their author as usually written, so that they can be found in a library catalogue.',
-    'At most two books by one author, and none already on the list. Mix well-known books with less-known ones.',
+    'Only books you are sure exist. Title as on the original edition, in its own language, not translated; author as usually written. They will be looked up in a library catalogue.',
+    'Not the books of the list. At most two books by one author. Mix well-known books with less-known ones.',
     "Several people may share the list, for instance a parent and a child: books for children only as like the children's books of the list, books for adults as like the books for adults.",
   ];
   if (MARC[lang]) rules.push(`Only books published in ${languageName(lang)}, written in it or translated.`);
@@ -1268,7 +1269,8 @@ export function llmPrompt(books, { lang = '', seed = false, exclude = [], count 
     `Recommend ${count} books ${seed ? 'like it' : 'this reader is likely to enjoy'}.`,
     ...rules.map((r) => `- ${r}`),
     '',
-    "For each book give: title; author; why: one sentence in Polish, at most 25 words, on what links it to the reader's books (do not repeat its title); like: the number of the book of the list it is most like. Compact JSON, without blank space between its parts.",
+    "For each book give: title; author; why: one short sentence in Polish on what links it to the reader's books, without its title; like: the number of the book of the list it is most like.",
+    'Choose without long deliberation.',
   ].join('\n');
 }
 
@@ -1466,7 +1468,7 @@ export function llmErrorKind(status, json) {
 // The search that finds a recommended book in Open Library: its title and
 // first author, with lang only works with an edition in that language.
 export function bookLookupUrl({ title, author } = {}, { lang = '' } = {}) {
-  const q = [titleText(title), String(author ?? '').split(/\s*[,;&]\s*/)[0].trim()].filter(Boolean).join(' ').slice(0, 200);
+  const q = [titleText(title), surnameOf(author)].filter(Boolean).join(' ').slice(0, 200);
   if (q.length < 2) return null;
   const params = new URLSearchParams({ q, limit: '5', fields: BOOK_FIELDS });
   if (BOOK_LANGUAGES.includes(lang)) {
@@ -1474,6 +1476,15 @@ export function bookLookupUrl({ title, author } = {}, { lang = '' } = {}) {
     params.set('language', MARC[lang]);
   }
   return `${OPEN_LIBRARY}/search.json?${params}`;
+}
+
+// The surname of the first author, as a model writes names ("W.G. Sebald",
+// "Martin Luther King Jr."): initials and middle names are written in many
+// ways, and a search for one way misses the others.
+function surnameOf(author) {
+  const words = String(author ?? '').split(/\s*[,;&]\s*|\s+(?:and|i)\s+/)[0].trim().split(/\s+/);
+  const names = words.filter((w) => !/^(jr|sr|[ivx]+)\.?$/i.test(w) && w.replace(/[\p{P}]/gu, '').length > 1);
+  return names.at(-1) ?? words.at(-1) ?? '';
 }
 
 // The book of a search (as from parseBooks) that is the one recommended:

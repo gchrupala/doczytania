@@ -19,7 +19,7 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '37';
+const VERSION = '38';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -1087,6 +1087,7 @@ async function llmRecs({ seedId, lang, signal, set, before }) {
       if (signal.aborted) throw e;
       failed += 1;
       fate[n].outcome = 'failed';
+      fate[n].error = e.name === 'AbortError' ? 'timeout' : String(e.message ?? e).slice(0, 200);
     }
     done += 1;
     // Shown as they come.

@@ -441,6 +441,7 @@ test('authors for display: no page labels, long lists cut', () => {
   const a = (author) => S.authorOf({ meta: { author } });
   assert.equal(a('George Eliot'), 'George Eliot');
   assert.equal(a('Author'), '');
+  assert.equal(a('Virginia Woolf 2'), 'Virginia Woolf');
   assert.equal(a('About the author'), '');
   assert.equal(a(undefined), '');
   assert.equal(
@@ -1036,6 +1037,11 @@ test('the request: numbered books, structured answer; Anthropic with fallbacks w
   assert.match(prompt, /published in Polish/);
   assert.match(prompt, /Not these, recommended before: "Strach"\./);
   assert.doesNotMatch(prompt, /notatka/);
+  assert.match(prompt, /original edition, in its own language, not translated/);
+  // Authors as shown in the app: page labels are not names.
+  const other = S.emptyDoc();
+  book(other, 1, { title: 'The Old Ways', author: 'Author' });
+  assert.match(S.llmPrompt(S.llmBooks(other.items)), /^1\. The Old Ways \| to read$/m);
   // Haiku has no fallbacks.
   const haiku = S.llmRequest(books, { model: 'claude-haiku-5-5', key: KEY });
   assert.equal('fallbacks' in haiku.body, false);
@@ -1143,7 +1149,14 @@ test('errors of the language model by kind, with the message of either provider'
 
 test('a recommended book is looked up in Open Library and must be the same book', () => {
   const url = new URL(S.bookLookupUrl({ title: 'Neighbors: The Destruction of the Jewish Community in Jedwabne', author: 'Jan T. Gross, Someone' }, { lang: 'pl' }));
-  assert.equal(url.searchParams.get('q'), 'Neighbors Jan T. Gross');
+  assert.equal(url.searchParams.get('q'), 'Neighbors Gross');
+  // The surname only: initials are written in many ways.
+  const q = (author) => new URL(S.bookLookupUrl({ title: 'Book', author })).searchParams.get('q');
+  assert.equal(q('W.G. Sebald'), 'Book Sebald');
+  assert.equal(q('Jim Al-Khalili'), 'Book Al-Khalili');
+  assert.equal(q('Martin Luther King Jr.'), 'Book King');
+  assert.equal(q('Chris Knight and Jerome Lewis'), 'Book Knight');
+  assert.equal(q('Lem'), 'Book Lem');
   assert.equal(url.searchParams.get('lang'), 'pl');
   assert.equal(url.searchParams.get('language'), 'pol');
   assert.equal(new URL(S.bookLookupUrl({ title: 'Solaris', author: '' })).searchParams.has('lang'), false);
