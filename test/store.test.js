@@ -750,6 +750,88 @@ test('the subjects of a book of the list: looked up by title and author, its own
   assert.equal(S.subjectLookupUrl({ ...gr, title: 'x', meta: undefined, url: 'https://x.org/a' }), null);
 });
 
+// ---------- descriptions of books ----------
+
+test('the description of a work: plain text, without links, notes after a rule, credits and quotes around it', () => {
+  assert.equal(S.workJsonUrl({ url: 'https://openlibrary.org/works/OL46615W' }), 'https://openlibrary.org/works/OL46615W.json');
+  assert.equal(S.workJsonUrl({ url: 'https://openlibrary.org/works/OL46615W/Austerlitz' }), 'https://openlibrary.org/works/OL46615W.json');
+  assert.equal(S.workJsonUrl({ url: 'https://openlibrary.org/books/OL1M' }), null);
+  assert.equal(S.workJsonUrl(null), null);
+  // As Open Library has them.
+  const austerlitz = {
+    description: {
+      type: '/type/text',
+      value: `"Austerlitz is the story of a man's search for the answer to his life's central riddle. There, faced with the void at the heart of twentieth-century Europe, he struggles to rescue his heritage from oblivion."--P. [2] of cover.`,
+    },
+  };
+  assert.equal(
+    S.parseWorkDescription(austerlitz),
+    "Austerlitz is the story of a man's search for the answer to his life's central riddle. There, faced with the void at the heart of twentieth-century Europe, he struggles to rescue his heritage from oblivion.",
+  );
+  const markdown = {
+    description:
+      'The first of the **Earthsea** books. See [Le Guin](https://openlibrary.org/authors/OL1A) ([source][1])\r\n\r\nA boy  learns\r\nmagic.<br>On Roke.\r\n\r\n----------\r\nAlso contained in:\r\n\r\n - [The Earthsea Quartet](https://openlibrary.org/works/OL2W)\r\n\r\n  [1]: https://en.wikipedia.org/wiki/A_Wizard_of_Earthsea',
+  };
+  assert.equal(S.parseWorkDescription(markdown), 'The first of the Earthsea books. See Le Guin\n\nA boy learns magic.\n\nOn Roke.');
+  assert.equal(S.parseWorkDescription({ description: 'A family saga &amp; more.\n-- Provided by publisher.' }), 'A family saga & more.');
+  // Quotes inside stay.
+  assert.equal(S.parseWorkDescription({ description: '"Big Brother" is watching. "Not me," says Winston.' }), '"Big Brother" is watching. "Not me," says Winston.');
+  for (const none of [{}, { description: '' }, { description: { type: '/type/text' } }, { description: 42 }, null, 'text']) {
+    assert.equal(S.parseWorkDescription(none), '');
+  }
+  // A long one ends with a whole sentence, else a whole word.
+  const sentence = 'Winston Smith works in the Ministry of Truth, where he alters the records. ';
+  const long = S.parseWorkDescription({ description: sentence.repeat(20) });
+  assert.ok(long.length <= 1000);
+  assert.ok(long.endsWith('records.'));
+  const words = S.parseWorkDescription({ description: 'word '.repeat(300) });
+  assert.ok(words.length <= 1000);
+  assert.ok(words.endsWith('word…'));
+});
+
+test('a description from Open Library goes into the page data of a book without one, newer for other devices', () => {
+  const doc = S.emptyDoc();
+  const ol = book(doc, 7, { title: 'Austerlitz', author: 'W. G. Sebald' });
+  assert.equal(S.describable(ol), true);
+  const before = ol.meta;
+  assert.equal(S.setDescription(doc, ol.id, 'A man searches for his past.', min(1)), true);
+  assert.equal(S.descriptionOf(ol), 'A man searches for his past.');
+  assert.equal(ol.meta.fetchedAt, before.fetchedAt + 1); // added at min(7), looked up "before" it: still newer
+  assert.equal(ol.meta.mobile, true);
+  assert.equal(ol.meta.cover, before.cover);
+  assert.equal(S.describable(ol), false);
+  // Not replaced, and nothing for an empty one.
+  assert.equal(S.setDescription(doc, ol.id, 'Another.', min(20)), false);
+  assert.equal(S.descriptionOf(ol), 'A man searches for his past.');
+  const other = book(doc, 8, { title: 'Stoner' });
+  assert.equal(S.setDescription(doc, other.id, '  ', min(20)), false);
+  assert.equal(S.setDescription(doc, 'no-such-id', 'X.', min(20)), false);
+  assert.equal(S.setDescription(doc, other.id, 'A quiet life.', min(20)), true);
+  assert.equal(other.meta.fetchedAt, min(20));
+  // The device that looked it up wins over one with the page data before.
+  const older = JSON.parse(JSON.stringify(doc));
+  delete older.items.find((i) => i.id === other.id).meta.description;
+  older.items.find((i) => i.id === other.id).meta.fetchedAt = min(8);
+  const merged = S.mergeDocs(older, doc);
+  assert.equal(S.descriptionOf(merged.items.find((i) => i.id === other.id)), 'A quiet life.');
+  assert.equal(S.descriptionOf(S.mergeDocs(doc, older).items.find((i) => i.id === other.id)), 'A quiet life.');
+  // Only books with page data without an error: the Action fills in the rest.
+  const waiting = S.addItem(doc, { url: 'https://www.goodreads.com/book/show/1', title: 'Lalka', kind: 'book' }, min(30), rnd).item;
+  assert.equal(S.describable(waiting), false);
+  assert.equal(S.setDescription(doc, waiting.id, 'A doll.', min(31)), false);
+  waiting.meta = { fetchedAt: min(30), error: 'HTTP 403' };
+  assert.equal(S.describable(waiting), false);
+  waiting.meta = { fetchedAt: min(30), title: 'Lalka', author: 'Bolesław Prus' };
+  assert.equal(S.describable(waiting), true);
+  const article = S.addItem(doc, { url: 'https://example.org/a', title: 'Artykuł' }, min(30), rnd).item;
+  article.meta = { fetchedAt: min(30) };
+  assert.equal(S.describable(article), false);
+  // A book from elsewhere: its work found by title and author.
+  const answer = { docs: [{ key: '/works/OL9W', title: 'Lalka', author_name: ['Bolesław Prus'] }] };
+  assert.equal(S.workJsonUrl(S.findWork(answer, waiting)), 'https://openlibrary.org/works/OL9W.json');
+  assert.equal(S.findWork({ docs: [{ key: '/works/OL5W', title: 'Faraon', author_name: ['Bolesław Prus'] }] }, waiting), null);
+});
+
 // A list: two loved science fiction books by Lem, a disliked romance, a
 // thriller to read; subjects as Open Library has them.
 function tasteFixture() {

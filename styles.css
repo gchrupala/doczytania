@@ -482,6 +482,33 @@ textarea {
   font-size: 0.93rem;
 }
 
+/* A long description: a button showing two lines, all of it when open. */
+.item-desc.more {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.93rem;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.item-desc.more .desc-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.item-desc.more.open .desc-text {
+  display: block;
+  white-space: pre-line;
+}
+
 .item-note {
   margin: 6px 0 0;
   padding-left: 10px;

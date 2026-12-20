@@ -584,6 +584,7 @@ function addBook(book) {
   if (!res) return;
   rememberSubjects(res.item, book.subjects);
   persist();
+  describeAdded(res.item.id);
   if (listPrefs.status === 'read') listPrefs.status = 'unread';
   listPrefs.kinds = [];
   listPrefs.tag = '';
@@ -637,13 +638,23 @@ function itemView(item) {
     <div class="item-body">
       <a class="item-title" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(S.titleOf(item))}</a>
       <p class="item-info">${info}</p>
-      ${desc ? `<p class="item-desc">${esc(desc)}</p>` : ''}
+      ${descHtml(item.id, desc)}
       ${note ? `<p class="item-note">${esc(note)}</p>` : ''}
       ${tags}
       ${textButton(item)}
     </div>
     <button type="button" class="icon-btn small edit" data-action="edit" aria-label="Edytuj" title="Edytuj">${ICON.edit}</button>
   </li>`;
+}
+
+// A description: two lines, a long one all of it on a tap.
+const openDescs = new Set();
+const DESC_SHORT = 100;
+function descHtml(id, desc) {
+  if (!desc) return '';
+  if (desc.length <= DESC_SHORT && !desc.includes('\n')) return `<p class="item-desc">${esc(desc)}</p>`;
+  const open = openDescs.has(id);
+  return `<button type="button" class="item-desc more${open ? ' open' : ''}" data-action="desc" aria-expanded="${open}"><span class="desc-text">${esc(desc)}</span></button>`;
 }
 
 // Book covers that did not load (offline, gone, or an empty pixel): not
@@ -951,6 +962,105 @@ async function inPool(list, size, run) {
     while (next < list.length) await run(list[next++]);
   };
   await Promise.all(Array.from({ length: Math.min(size, list.length) }, worker));
+}
+
+// ---------- descriptions of books ----------
+//
+// From Open Library (see store.js): the description of a book just added
+// from it, and those of the books of the list without one when asked in
+// the settings (their titles and authors go to Open Library only then).
+
+let describing = null; // { done, total, found, none, failed } while the books of the list are described
+let descriptionsResult = null; // the same when it is over
+
+// The description of a book in Open Library ('' when it has none); throws
+// when Open Library does not answer.
+async function fetchDescription(item, signal) {
+  let url = S.workJsonUrl(item);
+  if (!url) {
+    const search = S.subjectLookupUrl(item);
+    const found = search ? S.findWork(await getJson(search, signal, true), item) : null;
+    url = found && S.workJsonUrl(found);
+  }
+  return url ? S.parseWorkDescription(await getJson(url, signal, true)) : '';
+}
+
+// The description of a book just added, in the background.
+async function describeAdded(id) {
+  const item = doc.items.find((i) => i.id === id);
+  if (!item || !S.describable(item) || navigator.onLine === false) return;
+  try {
+    const text = await fetchDescription(item, new AbortController().signal);
+    if (S.setDescription(doc, id, text, Date.now())) {
+      persist();
+      if (ui.view === 'list' && !ui.editId) renderResults();
+    }
+  } catch {
+    // Settings → "Opisy książek" asks again.
+  }
+}
+
+// The descriptions of the books of the list that have none.
+async function describeBooks() {
+  if (describing) return;
+  const books = doc.items.filter(S.describable);
+  describing = { done: 0, total: books.length, found: 0, none: 0, failed: 0 };
+  descriptionsResult = null;
+  render();
+  const signal = new AbortController().signal;
+  let unsaved = 0;
+  await inPool(books, LOOKUPS_AT_ONCE, async (item) => {
+    try {
+      const text = await fetchDescription(item, signal);
+      if (S.setDescription(doc, item.id, text, Date.now())) {
+        describing.found += 1;
+        unsaved += 1;
+      } else describing.none += 1;
+    } catch {
+      describing.failed += 1;
+    }
+    describing.done += 1;
+    if (unsaved >= 20) {
+      unsaved = 0;
+      persist();
+    }
+    if (ui.view === 'settings') renderDescribing();
+  });
+  if (unsaved) persist();
+  descriptionsResult = describing;
+  describing = null;
+  if (ui.view === 'settings') render();
+}
+
+function descriptionsSection() {
+  const books = doc.items.filter((i) => S.kindOf(i) === 'book');
+  if (!books.length) return '';
+  const missing = books.filter(S.describable).length;
+  return `<section>
+    <h2>Opisy książek</h2>
+    <p class="field-note">Opis książki dodanej z Open Library aplikacja pobiera stamtąd od razu (zwykle po angielsku); na liście rozwija się po dotknięciu. Brakujące opisy książek z listy pobiera przycisk: do Open Library trafiają wtedy tytuły i autorzy książek bez opisu.</p>
+    <div id="describing">${describingHtml(missing)}</div>
+  </section>`;
+}
+
+function describingHtml(missing) {
+  if (describing) {
+    const d = describing;
+    return `<p class="field-note" role="status">Pobieram opisy z Open Library… ${d.done} z ${d.total}${d.found ? `, pobrane: ${d.found}` : ''}.</p>`;
+  }
+  const r = descriptionsResult;
+  const result = r
+    ? `<p class="field-note" role="status">${r.total ? [`Pobrane opisy: ${r.found}`, r.none ? `Open Library nie ma opisu: ${r.none}` : '', r.failed ? `bez odpowiedzi z Open Library: ${r.failed}` : ''].filter(Boolean).join('; ') : 'Nie było czego pobierać'}.</p>`
+    : '';
+  return `${result}<p>${missing ? `Bez opisu: ${missing} ${plural(missing, 'książka', 'książki', 'książek')}.` : 'Nie ma książek bez opisu.'}</p>
+    ${missing ? '<div class="row"><button class="btn" type="button" data-action="describe-books">Pobierz opisy z Open Library</button></div>' : ''}`;
+}
+
+// Only the progress changes, so the rest of the settings stays as it is.
+function renderDescribing() {
+  const box = document.getElementById('describing');
+  if (box) box.innerHTML = describingHtml(doc.items.filter(S.describable).length);
+  else render();
 }
 
 async function findRecs() {
@@ -1329,6 +1439,7 @@ function addRecommended(index, read) {
   rememberSubjects(res.item, book.subjects);
   if (read) S.updateItem(doc, res.item.id, { status: 'read' }, now);
   persist();
+  describeAdded(res.item.id);
   if (read) openEdit(res.item.id, 'Przeczytana. Jak ją oceniasz?');
   else {
     render();
@@ -1528,6 +1639,7 @@ function settingsView() {
       <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
     </section>`}
     ${booksSection()}
+    ${descriptionsSection()}
     ${llmSection()}
     ${tags.length ? tagsSection(tags) : ''}
     <section>
@@ -2410,6 +2522,17 @@ function onClick(e) {
       break;
     case 'book-search':
       searchBooks();
+      break;
+    case 'desc': {
+      const open = !openDescs.has(id);
+      if (open) openDescs.add(id);
+      else openDescs.delete(id);
+      el.classList.toggle('open', open);
+      el.setAttribute('aria-expanded', String(open));
+      break;
+    }
+    case 'describe-books':
+      describeBooks();
       break;
     case 'recs':
       showRecs(null);
