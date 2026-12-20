@@ -19,7 +19,9 @@ import {
   syncPath,
 } from './sync.js';
 
-const VERSION = '39';
+// Shown at the bottom of the settings: the same as VERSION in sw.js, the
+// version of the app files (test/site.test.js checks).
+const VERSION = '47';
 
 const KIND_ONE = {
   article: 'Artykuł',

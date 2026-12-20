@@ -1,9 +1,10 @@
 // Offline support. App files are served from the cache at once.
 //
-// Bump VERSION with every change to the app files. The browser then installs
-// this worker again with the new files, and the page reloads into them
-// (see the controllerchange handler in js/app.js).
-const VERSION = 'v46';
+// Bump VERSION with every change to the app files, and VERSION in js/app.js
+// with it (shown in the settings). The browser then installs this worker
+// again with the new files, and the page reloads into them (see the
+// controllerchange handler in js/app.js).
+const VERSION = 'v47';
 const PREFIX = 'doczytania-app-';
 const APP_CACHE = `${PREFIX}${VERSION}`;
 const APP_FILES = [

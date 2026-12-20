@@ -46,3 +46,11 @@ test('static shelf pages: one per published shelf, readable without JavaScript',
   assert.deepEqual(fs.readdirSync(path.join(site, 'polka', 'ja')), ['ksiazki']);
   fs.rmSync(tmp, { recursive: true });
 });
+
+test('the version shown in the settings is the version of the app files', () => {
+  const read = (file) => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  const worker = /const VERSION = 'v(\d+)';/.exec(read('sw.js'))?.[1];
+  const shown = /const VERSION = '(\d+)';/.exec(read('js/app.js'))?.[1];
+  assert.ok(worker);
+  assert.equal(shown, worker);
+});
