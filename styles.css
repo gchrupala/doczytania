@@ -482,9 +482,14 @@ textarea {
   font-size: 0.93rem;
 }
 
-/* A long description: a button showing two lines, all of it when open. */
+/* A description as a button: its text shows two lines, all of it when
+   open. Only the text is clamped: the button takes none of the clamp of
+   .item-desc, which a browser that clamps blocks would keep at two lines. */
 .item-desc.more {
   display: block;
+  overflow: visible;
+  -webkit-line-clamp: none;
+  line-clamp: none;
   width: 100%;
   padding: 0;
   border: 0;

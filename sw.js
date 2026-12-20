@@ -4,7 +4,7 @@
 // with it (shown in the settings). The browser then installs this worker
 // again with the new files, and the page reloads into them (see the
 // controllerchange handler in js/app.js).
-const VERSION = 'v47';
+const VERSION = 'v48';
 const PREFIX = 'doczytania-app-';
 const APP_CACHE = `${PREFIX}${VERSION}`;
 const APP_FILES = [
