@@ -21,7 +21,7 @@ import {
 
 // Shown at the bottom of the settings: the same as VERSION in sw.js, the
 // version of the app files (test/site.test.js checks).
-const VERSION = '48';
+const VERSION = '49';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -942,7 +942,8 @@ function showRecs(seedId, { replace = false, start = false } = {}) {
   if (start && !ui.recs) findRecs();
 }
 
-async function getJson(url, signal, anyLanguage) {
+// null when Open Library has no such thing (404) and missing is true.
+async function getJson(url, signal, anyLanguage, missing = false) {
   const ctl = new AbortController();
   const stop = () => ctl.abort();
   signal.addEventListener('abort', stop);
@@ -950,6 +951,7 @@ async function getJson(url, signal, anyLanguage) {
   try {
     // As in searchBooks: "*" leaves Open Library the edition that matches.
     const res = await fetch(url, { signal: ctl.signal, headers: anyLanguage ? { 'Accept-Language': '*' } : {} });
+    if (missing && res.status === 404) return null;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } finally {
@@ -971,21 +973,41 @@ async function inPool(list, size, run) {
 //
 // From Open Library (see store.js): the description of a book just added
 // from it, and those of the books of the list without one when asked in
-// the settings (their titles and authors go to Open Library only then).
+// the settings (their titles, authors and ISBNs go to Open Library only
+// then). Books Open Library has no description of are kept on this device
+// for a while (NODESC_KEY), so asking again goes on with the others.
 
-let describing = null; // { done, total, found, none, failed } while the books of the list are described
+const NODESC_KEY = 'doczytania:nodesc'; // { id: when checked }
+const NODESC_FRESH = 90 * 86400000; // checked again after three months
+const WORKS_TRIED = 3; // works of the same title and author
+let describing = null; // { done, total, found, none, failed, stop } while the books of the list are described
 let descriptionsResult = null; // the same when it is over
 
-// The description of a book in Open Library ('' when it has none); throws
-// when Open Library does not answer.
+// The description of a book in Open Library: of its work, else of the
+// edition with its ISBN or that edition's work, else of a work of the same
+// title and author ('' when none has one). Throws when Open Library does
+// not answer.
 async function fetchDescription(item, signal) {
-  let url = S.workJsonUrl(item);
-  if (!url) {
-    const search = S.subjectLookupUrl(item);
-    const found = search ? S.findWork(await getJson(search, signal, true), item) : null;
-    url = found && S.workJsonUrl(found);
+  const tried = new Set();
+  const ofWork = async (url) => {
+    if (!url || tried.has(url)) return '';
+    tried.add(url);
+    return S.parseWorkDescription(await getJson(url, signal, true, true));
+  };
+  let text = await ofWork(S.workJsonUrl(item));
+  const isbn = !text && S.isbnJsonUrl(item);
+  if (isbn) {
+    const edition = await getJson(isbn, signal, true, true);
+    text = (await ofWork(S.editionWorkUrl(edition))) || S.parseWorkDescription(edition);
   }
-  return url ? S.parseWorkDescription(await getJson(url, signal, true)) : '';
+  const search = !text && S.subjectLookupUrl(item);
+  if (search) {
+    for (const work of S.findWorks(await getJson(search, signal, true), item).slice(0, WORKS_TRIED)) {
+      text = await ofWork(S.workJsonUrl(work));
+      if (text) break;
+    }
+  }
+  return text;
 }
 
 // The description of a book just added, in the background.
@@ -999,38 +1021,66 @@ async function describeAdded(id) {
       if (ui.view === 'list' && !ui.editId) renderResults();
     }
   } catch {
-    // Settings → "Opisy książek" asks again.
+    // Settings → "Książki" asks again.
   }
 }
 
-// The descriptions of the books of the list that have none.
+// The books checked lately without a description found: id → when.
+function checkedWithout() {
+  const since = Date.now() - NODESC_FRESH;
+  return new Map(Object.entries(readJson(NODESC_KEY)).filter(([, at]) => Number.isFinite(at) && at > since));
+}
+
+// Books without a description, and those of them not checked lately.
+function undescribed() {
+  const books = doc.items.filter(S.describable);
+  const checked = checkedWithout();
+  return { books, unchecked: books.filter((i) => !checked.has(i.id)) };
+}
+
+// The descriptions of the books of the list that have none and were not
+// checked lately. A few at a time; saved on the device every 20, so a stop
+// (or a closed app) keeps what was found and asking again goes on, but
+// synced once at the end: the whole list would go up every few seconds.
 async function describeBooks() {
   if (describing) return;
-  const books = doc.items.filter(S.describable);
-  describing = { done: 0, total: books.length, found: 0, none: 0, failed: 0 };
+  const books = undescribed().unchecked;
+  const ctl = new AbortController();
+  describing = { done: 0, total: books.length, found: 0, none: 0, failed: 0, stop: () => ctl.abort() };
   descriptionsResult = null;
   render();
-  const signal = new AbortController().signal;
+  const checked = checkedWithout();
   let unsaved = 0;
-  await inPool(books, LOOKUPS_AT_ONCE, async (item) => {
+  const save = () => {
+    unsaved = 0;
+    if (!S.saveDoc(storage, doc)) saveFailed = true;
     try {
-      const text = await fetchDescription(item, signal);
-      if (S.setDescription(doc, item.id, text, Date.now())) {
-        describing.found += 1;
-        unsaved += 1;
-      } else describing.none += 1;
+      storage?.setItem(NODESC_KEY, JSON.stringify(Object.fromEntries(checked)));
     } catch {
+      // Checked again next time.
+    }
+  };
+  await inPool(books, LOOKUPS_AT_ONCE, async (item) => {
+    if (ctl.signal.aborted) return;
+    try {
+      const text = await fetchDescription(item, ctl.signal);
+      if (S.setDescription(doc, item.id, text, Date.now())) describing.found += 1;
+      else {
+        describing.none += 1;
+        checked.set(item.id, Date.now());
+      }
+      unsaved += 1;
+    } catch {
+      if (ctl.signal.aborted) return;
       describing.failed += 1;
     }
     describing.done += 1;
-    if (unsaved >= 20) {
-      unsaved = 0;
-      persist();
-    }
+    if (unsaved >= 20) save();
     if (ui.view === 'settings') renderDescribing();
   });
-  if (unsaved) persist();
-  descriptionsResult = describing;
+  save();
+  persist();
+  descriptionsResult = { ...describing, stopped: ctl.signal.aborted };
   describing = null;
   if (ui.view === 'settings') render();
 }
@@ -1040,17 +1090,21 @@ async function describeBooks() {
 function describingHtml() {
   if (describing) {
     const d = describing;
-    return `<p class="field-note" role="status">Pobieram opisy z Open Library… ${d.done} z ${d.total}${d.found ? `, pobrane: ${d.found}` : ''}.</p>`;
+    return `<div class="row describe-row"><span role="status">Pobieram opisy… ${d.done} z ${d.total}${d.found ? `, pobrane: ${d.found}` : ''}</span>
+      <button class="btn small" type="button" data-action="stop-describing">Zatrzymaj</button></div>`;
   }
   const r = descriptionsResult;
   const result = r
-    ? `<p class="field-note" role="status">${[`Pobrane opisy: ${r.found}`, r.none ? `Open Library nie ma opisu: ${r.none}` : '', r.failed ? `bez odpowiedzi: ${r.failed}` : ''].filter(Boolean).join('; ')}.</p>`
+    ? `<p class="field-note" role="status">${[`${r.stopped ? 'Zatrzymane. ' : ''}Pobrane opisy: ${r.found}`, r.none ? `Open Library nie ma opisu: ${r.none}` : '', r.failed ? `bez odpowiedzi: ${r.failed}` : ''].filter(Boolean).join('; ')}.</p>`
     : '';
-  const missing = doc.items.filter(S.describable).length;
-  if (!missing) return result;
-  return `${result}<div class="row describe-row"><span>Bez opisu: ${missing} ${plural(missing, 'książka', 'książki', 'książek')}</span>
-      <button class="btn small" type="button" data-action="describe-books">Pobierz z Open Library</button></div>
-    <p class="field-note">Do Open Library trafią ich tytuły i autorzy.</p>`;
+  const { books, unchecked } = undescribed();
+  if (!books.length) return result;
+  const checked = books.length - unchecked.length;
+  const summary = `Bez opisu: ${books.length} ${plural(books.length, 'książka', 'książki', 'książek')}${checked ? `, w tym ${checked} bez opisu w Open Library` : ''}`;
+  if (!unchecked.length) return `${result}<p class="field-note">${summary}.</p>`;
+  return `${result}<div class="row describe-row"><span>${summary}</span>
+      <button class="btn small" type="button" data-action="describe-books">Pobierz${checked ? ` (${unchecked.length})` : ''}</button></div>
+    <p class="field-note">Z Open Library; trafią tam ich tytuły, autorzy i ISBN.</p>`;
 }
 
 // Only the progress changes, so the rest of the settings stays as it is.
@@ -2557,6 +2611,9 @@ function onClick(e) {
     }
     case 'describe-books':
       describeBooks();
+      break;
+    case 'stop-describing':
+      describing?.stop();
       break;
     case 'recs':
       showRecs(null);

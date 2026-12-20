@@ -774,6 +774,16 @@ test('the description of a work: plain text, without links, notes after a rule, 
   };
   assert.equal(S.parseWorkDescription(markdown), 'The first of the Earthsea books. See Le Guin\n\nA boy learns magic.\n\nOn Roke.');
   assert.equal(S.parseWorkDescription({ description: 'A family saga &amp; more.\n-- Provided by publisher.' }), 'A family saga & more.');
+  // A bare "--" after the quotes; a subtitle first (as Open Library has them).
+  assert.equal(
+    S.parseWorkDescription({ description: '"Features the work of Eliot Porter, known for his innovative techniques in color photography"--' }),
+    'Features the work of Eliot Porter, known for his innovative techniques in color photography',
+  );
+  assert.equal(
+    S.parseWorkDescription({ description: 'Subtitle: How our minds, society, and neurosexism create difference\r\n\r\nDrawing on the latest research.\r\n\r\nCornelia Fine is an academic psychologist.' }),
+    'Drawing on the latest research.\n\nCornelia Fine is an academic psychologist.',
+  );
+  assert.equal(S.parseWorkDescription({ description: 'The war of 1914--1918.' }), 'The war of 1914--1918.');
   // Quotes inside stay.
   assert.equal(S.parseWorkDescription({ description: '"Big Brother" is watching. "Not me," says Winston.' }), '"Big Brother" is watching. "Not me," says Winston.');
   for (const none of [{}, { description: '' }, { description: { type: '/type/text' } }, { description: 42 }, null, 'text']) {
@@ -830,6 +840,73 @@ test('a description from Open Library goes into the page data of a book without 
   const answer = { docs: [{ key: '/works/OL9W', title: 'Lalka', author_name: ['Bolesław Prus'] }] };
   assert.equal(S.workJsonUrl(S.findWork(answer, waiting)), 'https://openlibrary.org/works/OL9W.json');
   assert.equal(S.findWork({ docs: [{ key: '/works/OL5W', title: 'Faraon', author_name: ['Bolesław Prus'] }] }, waiting), null);
+});
+
+test('books imported with only facts or a cut-off description get one, and keep the facts after it', () => {
+  const doc = S.emptyDoc();
+  const imported = (n, description, isbn) => {
+    const item = S.addItem(doc, { url: `https://www.goodreads.com/book/show/${n}`, title: `Book ${n}`, kind: 'book' }, min(n), rnd).item;
+    item.meta = { fetchedAt: min(n), title: `Book ${n}`, site: 'Goodreads', author: 'Ann Author', mobile: true, description, ...(isbn ? { isbn } : {}) };
+    return item;
+  };
+  // As in a real list: pages and publisher (however long), a publisher, the first words of one.
+  const pages = imported(1, '149 str. · Anchor', '9780385494328');
+  const longPublisher = imported(2, '352 str. · Belknap Press: An Imprint of Harvard University Press');
+  const publisher = imported(3, 'WEIDENFELD & NICOLSON');
+  const cut = imported(4, 'Can octopuses feel pain and pleasure? What about crabs,…');
+  const sentence = imported(5, 'A man searches for his past.');
+  const real = imported(6, '"A controversial, idea-driven book that challenges everything you know about sex, marriage, family."');
+  assert.deepEqual([pages, longPublisher, publisher, cut, sentence, real].map(S.describable), [true, true, true, true, false, false]);
+  assert.equal(S.stubDescription(''), true);
+  assert.equal(S.stubDescription('496 str.'), true);
+  assert.equal(S.stubDescription('Seuil'), true);
+  assert.equal(S.stubDescription('Short.\n\n149 str.'), false);
+
+  assert.equal(S.setDescription(doc, pages.id, 'A history of two hours.', min(10)), true);
+  assert.equal(S.descriptionOf(pages), 'A history of two hours.\n\n149 str. · Anchor');
+  assert.equal(S.describable(pages), false);
+  assert.equal(S.setDescription(doc, publisher.id, 'A novel.', min(10)), true);
+  assert.equal(S.descriptionOf(publisher), 'A novel.\n\nWEIDENFELD & NICOLSON');
+  // A cut-off beginning goes.
+  assert.equal(S.setDescription(doc, cut.id, 'Can octopuses feel pain and pleasure? What about crabs, shrimps, bees?', min(10)), true);
+  assert.equal(S.descriptionOf(cut), 'Can octopuses feel pain and pleasure? What about crabs, shrimps, bees?');
+  // A long one is cut after a sentence so that the facts fit.
+  const long = Array.from({ length: 40 }, (_, i) => `Sentence number ${i} is here.`).join(' ');
+  assert.equal(S.setDescription(doc, longPublisher.id, long, min(10)), true);
+  const text = S.descriptionOf(longPublisher);
+  assert.ok(text.length <= 1000, text.length);
+  assert.match(text, /is here\.\n\n352 str\. · Belknap Press: An Imprint of Harvard University Press$/);
+  // Nothing that would still count as none (it would be looked up again and again).
+  const bare = imported(7, '');
+  assert.equal(S.setDescription(doc, bare.id, 'Novel', min(10)), false);
+  assert.equal(S.describable(bare), true);
+
+  // The edition with the ISBN, and its work.
+  assert.equal(S.isbnJsonUrl(pages), 'https://openlibrary.org/isbn/9780385494328.json');
+  assert.equal(S.isbnJsonUrl({ meta: { isbn: '0-385-49432-x' } }), 'https://openlibrary.org/isbn/038549432X.json');
+  assert.equal(S.isbnJsonUrl({ meta: { isbn: '12345' } }), null);
+  assert.equal(S.isbnJsonUrl(sentence), null);
+  const edition = { key: '/books/OL7440455M', title: 'The Gift', works: [{ key: '/works/OL1855885W' }] };
+  assert.equal(S.editionWorkUrl(edition), 'https://openlibrary.org/works/OL1855885W.json');
+  assert.equal(S.parseWorkDescription(edition), '');
+  assert.equal(S.parseWorkDescription({ ...edition, description: { type: '/type/text', value: 'Of the edition.' } }), 'Of the edition.');
+  for (const bad of [null, {}, { works: [] }, { works: [{ key: '/authors/OL1A' }] }, { works: 'x' }]) assert.equal(S.editionWorkUrl(bad), null);
+
+  // Every work of the same title and author, its own first: one book is often several works.
+  const lalka = S.addItem(doc, { url: 'https://openlibrary.org/works/OL3W', title: 'Lalka', kind: 'book' }, min(20), rnd).item;
+  lalka.meta = { fetchedAt: min(20), title: 'Lalka', author: 'Bolesław Prus', site: 'Open Library' };
+  const answer = {
+    docs: [
+      { key: '/works/OL1W', title: 'Lalka', author_name: ['Bolesław Prus'] },
+      { key: '/works/OL2W', title: 'Lalka', author_name: ['Someone Else'] },
+      { key: '/works/OL3W', title: 'Lalka (Polish edition)', author_name: ['B. Prus'] },
+      { key: '/works/OL4W', title: 'Faraon', author_name: ['Bolesław Prus'] },
+      { key: '/works/OL5W', title: 'LALKA: powieść', author_name: ['Prus, Bolesław'] },
+    ],
+  };
+  assert.deepEqual(S.findWorks(answer, lalka).map((b) => S.workOf(b.url)), ['OL3W', 'OL1W', 'OL5W']);
+  assert.equal(S.workOf(S.findWork(answer, lalka).url), 'OL3W');
+  assert.deepEqual(S.findWorks({ docs: [] }, lalka), []);
 });
 
 // A list: two loved science fiction books by Lem, a disliked romance, a

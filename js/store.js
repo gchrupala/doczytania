@@ -895,10 +895,15 @@ export const parseSubjectLookup = (json, item) => findWork(json, item)?.subjects
 
 // The book of the list in that search (as from parseBooks): its own work
 // when the answer has it, else a book of the same title and author; null.
-export function findWork(json, item) {
+export const findWork = (json, item) => findWorks(json, item)[0] ?? null;
+
+// All such books, its own work first: Open Library often has one book as
+// several works, of which only one has a description.
+export function findWorks(json, item) {
   const books = parseBooks(json);
   const work = workOf(item.url);
-  return books.find((b) => work && workOf(b.url) === work) ?? books.find((b) => bookOnList([{ ...item, kind: 'book' }], b)) ?? null;
+  const own = books.filter((b) => work && workOf(b.url) === work);
+  return [...own, ...books.filter((b) => !own.includes(b) && bookOnList([{ ...item, kind: 'book' }], b))];
 }
 
 // ---------- descriptions of books ----------
@@ -908,15 +913,36 @@ export function findWork(json, item) {
 // added, and for the books of the list without one when asked (settings).
 // It goes into meta.description, where a page's description is, with
 // meta.fetchedAt moved on, so other devices take it. A book whose address
-// is not a work of Open Library is first looked up by title and author
-// (subjectLookupUrl, findWork). Only books with page data (meta) without an
-// error: the data repository's Action fills in the others and would replace
-// a description added to them.
+// is not a work of Open Library is looked up by its ISBN (isbnJsonUrl,
+// editionWorkUrl), then by title and author (subjectLookupUrl, findWorks).
+// Only books with page data (meta) without an error: the data repository's
+// Action fills in the others and would replace a description added to them.
 
 const DESCRIPTION_MAX = 1000; // as parseMeta keeps
 
+// A short line is no description: books imported from Goodreads have only
+// facts ("149 str. · Anchor" however long the publisher, a publisher) or
+// the first words of one, cut off ("Can octopuses feel pain and pleasure?
+// What about crabs,…"). A short sentence is one.
+const STUB_MAX = 60;
+const PAGES = /^\d+\s*(?:str\.|s\.|pp?\.|pages?)(?:\s*·.*)?$/i;
+const CUT_OFF = /(?:…|\.\.\.)$/;
+export const stubDescription = (text) => {
+  const t = String(text ?? '').trim();
+  if (t.includes('\n')) return false;
+  if (!t || PAGES.test(t)) return true;
+  return t.length < STUB_MAX && (CUT_OFF.test(t) || !/[.!?]["”’)]?$/.test(t));
+};
+
+// Such facts stay after the description; a cut-off beginning does not.
+const keptFacts = (text) => {
+  const t = String(text ?? '').trim();
+  return stubDescription(t) && !CUT_OFF.test(t) ? t : '';
+};
+
 // Whether a book may get a description from Open Library.
-export const describable = (item) => kindOf(item) === 'book' && Boolean(item.meta) && !item.meta.error && !item.meta.description;
+export const describable = (item) =>
+  kindOf(item) === 'book' && Boolean(item.meta) && !item.meta.error && stubDescription(item.meta.description);
 
 // The work of a book (or of a book from a search) as JSON, with its
 // description; null when its address is not a work.
@@ -925,10 +951,25 @@ export function workJsonUrl(item) {
   return work ? `${OPEN_LIBRARY}/works/${work}.json` : null;
 }
 
+// The edition with the book's ISBN as JSON (Open Library redirects it to
+// /books/OL…M.json): its work, sometimes its own description. Null without
+// an ISBN.
+export function isbnJsonUrl(item) {
+  const isbn = String(item?.meta?.isbn ?? '').replace(/[\s-]/g, '').toUpperCase();
+  return /^(\d{9}[\dX]|\d{13})$/.test(isbn) ? `${OPEN_LIBRARY}/isbn/${isbn}.json` : null;
+}
+
+// The work of that edition as JSON, or null.
+export function editionWorkUrl(json) {
+  const key = isObj(json) && Array.isArray(json.works) && isObj(json.works[0]) ? json.works[0].key : '';
+  const work = /^\/works\/(OL\d+W)$/.exec(String(key ?? ''))?.[1];
+  return work ? `${OPEN_LIBRARY}/works/${work}.json` : null;
+}
+
 // Credits at the end of a description: "--P. [2] of cover.",
-// "--Provided by publisher.", "-- Back cover".
+// "--Provided by publisher.", "-- Back cover", a bare "--".
 const DESCRIPTION_CREDIT =
-  /\s*--\s*(?:p\.\s*\[?\d+\]?\s*of cover|provided by publisher|(?:from )?(?:the )?publisher(?:'s)?(?: description| summary)?|(?:from )?(?:the )?(?:book )?jacket(?: flap)?|(?:back |front )?cover|amazon(?:\.com)?|goodreads(?:\.com)?|wikipedia)\.?\s*$/i;
+  /\s*--\s*(?:p\.\s*\[?\d+\]?\s*of cover|provided by publisher|(?:from )?(?:the )?publisher(?:'s)?(?: description| summary)?|(?:from )?(?:the )?(?:book )?jacket(?: flap)?|(?:back |front )?cover|amazon(?:\.com)?|goodreads(?:\.com)?|wikipedia)?\.?\s*$/i;
 const ENTITIES = { amp: '&', quot: '"', apos: "'", '#39': "'", nbsp: ' ', lt: '<', gt: '>' };
 
 // The description of a work (Open Library's JSON) as plain text: without
@@ -951,7 +992,9 @@ export function parseWorkDescription(json) {
     .replace(/<[^>\n]+>/g, '')
     .replace(/&(amp|quot|apos|#39|nbsp|lt|gt);/g, (_, e) => ENTITIES[e])
     .replace(/(\*\*|__)(\S(?:[^*_\n]*\S)?)\1/g, '$2')
-    .replace(DESCRIPTION_CREDIT, '');
+    .replace(DESCRIPTION_CREDIT, '')
+    // The subtitle, which the list shows already.
+    .replace(/^\s*subtitle:[^\n]*\n/i, '');
   let paragraphs = text
     .split(/\n\s*\n/)
     .map((x) => x.replace(/\s+/g, ' ').trim())
@@ -960,19 +1003,30 @@ export function parseWorkDescription(json) {
   // Quoted from a cover as a whole.
   const quoted = /^["“](.*)["”]$/s.exec(text);
   if (quoted && !/["“”]/.test(quoted[1])) text = quoted[1].trim();
-  if (text.length <= DESCRIPTION_MAX) return text;
-  const head = text.slice(0, DESCRIPTION_MAX - 1);
+  return cutText(text, DESCRIPTION_MAX);
+}
+
+// At most max characters, cut after a sentence if it can be, else after a
+// word with "…".
+function cutText(text, max) {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max - 1);
   const sentence = head.search(/[.!?…]["”’)]?\s[^.!?…]*$/);
-  if (sentence > DESCRIPTION_MAX / 2) return head.slice(0, sentence + 1 + (/["”’)]/.test(head[sentence + 1]) ? 1 : 0)).trim();
+  if (sentence > max / 2) return head.slice(0, sentence + 1 + (/["”’)]/.test(head[sentence + 1]) ? 1 : 0)).trim();
   return `${head.replace(/\s+\S*$/, '')}…`;
 }
 
 // The description from Open Library into a book's page data, where it has
-// none; whether it changed. now: when it was looked up.
+// none, followed by the facts that were there; whether it changed. now:
+// when it was looked up.
 export function setDescription(doc, id, text, now) {
   const item = doc.items.find((i) => i.id === id);
-  const description = String(text ?? '').trim().slice(0, DESCRIPTION_MAX);
-  if (!item || !description || !describable(item)) return false;
+  const synopsis = String(text ?? '').trim();
+  if (!item || !synopsis || !describable(item)) return false;
+  const facts = keptFacts(item.meta.description);
+  const description = [cutText(synopsis, DESCRIPTION_MAX - (facts ? facts.length + 2 : 0)), facts].filter(Boolean).join('\n\n');
+  // One that would still count as none would be looked up again and again.
+  if (stubDescription(description)) return false;
   item.meta = { ...item.meta, description, fetchedAt: Math.max(now, item.meta.fetchedAt + 1) };
   return true;
 }
