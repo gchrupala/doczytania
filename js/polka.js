@@ -27,6 +27,12 @@ function watchCovers(box) {
   }
 }
 
+// A description shows two lines; a tap shows all of it.
+app.addEventListener('click', (e) => {
+  const desc = e.target.closest('.item-desc.more');
+  if (desc) desc.setAttribute('aria-expanded', String(desc.classList.toggle('open')));
+});
+
 function renderList() {
   const box = document.getElementById('shelf-items');
   box.innerHTML = listHtml(matching(shelf.items, query), shelf.kind);

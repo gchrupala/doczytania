@@ -648,12 +648,12 @@ function itemView(item) {
   </li>`;
 }
 
-// A description: two lines, a long one all of it on a tap.
+// A description: two lines, all of it on a tap. Any one can be longer than
+// two lines on a narrow screen (beside a cover, in a larger font), so each
+// opens.
 const openDescs = new Set();
-const DESC_SHORT = 100;
 function descHtml(id, desc) {
   if (!desc) return '';
-  if (desc.length <= DESC_SHORT && !desc.includes('\n')) return `<p class="item-desc">${esc(desc)}</p>`;
   const open = openDescs.has(id);
   return `<button type="button" class="item-desc more${open ? ' open' : ''}" data-action="desc" aria-expanded="${open}"><span class="desc-text">${esc(desc)}</span></button>`;
 }

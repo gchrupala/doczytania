@@ -49,7 +49,7 @@ export function itemHtml(i, shelfKind) {
   return `<li class="item shelf-item${cover ? ' with-cover' : ''}">${cover}<div class="item-body">
     ${title}
     ${info.length ? `<p class="item-info">${info.map(esc).join(' · ')}</p>` : ''}
-    ${i.description ? `<p class="item-desc">${esc(i.description)}</p>` : ''}
+    ${i.description ? `<button type="button" class="item-desc more" aria-expanded="false"><span class="desc-text">${esc(i.description)}</span></button>` : ''}
     ${rating ? `<p class="stars" role="img" aria-label="Ocena: ${rating} z 5">${'★'.repeat(rating)}${'☆'.repeat(5 - rating)}</p>` : ''}
     ${i.note ? `<p class="item-note">${esc(i.note)}</p>` : ''}
   </div></li>`;
