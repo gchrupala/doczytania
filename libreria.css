@@ -426,6 +426,6 @@
   font-size: 1.02rem;
 }
 
-:root[data-skin='libreria'] .skin-option:has(input:checked) {
-  border-color: var(--mint-strong);
+:root[data-skin='libreria'] .segmented label:has(input:checked) {
+  box-shadow: inset 0 0 0 1px var(--mint-strong);
 }

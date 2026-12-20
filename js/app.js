@@ -132,6 +132,7 @@ const ui = {
   syncConnecting: false,
   importMsg: '',
   shelfEdit: null, // the id of the shelf being edited, or 'new'
+  folds: new Map(), // the parts of the settings opened or closed by the reader: id → open
   shelfDraft: null, // what is typed in the shelf form, kept across redraws
   readerId: null, // the link whose text is open
   readerFor: null, // which text is being loaded (textKey)
@@ -1032,34 +1033,28 @@ async function describeBooks() {
   if (ui.view === 'settings') render();
 }
 
-function descriptionsSection() {
-  const books = doc.items.filter((i) => S.kindOf(i) === 'book');
-  if (!books.length) return '';
-  const missing = books.filter(S.describable).length;
-  return `<section>
-    <h2>Opisy książek</h2>
-    <p class="field-note">Opis książki dodanej z Open Library aplikacja pobiera stamtąd od razu (zwykle po angielsku); na liście rozwija się po dotknięciu. Brakujące opisy książek z listy pobiera przycisk: do Open Library trafiają wtedy tytuły i autorzy książek bez opisu.</p>
-    <div id="describing">${describingHtml(missing)}</div>
-  </section>`;
-}
-
-function describingHtml(missing) {
+// Descriptions missing from books of the list, under the languages: only
+// when there are such books, or while they are looked up, or after.
+function describingHtml() {
   if (describing) {
     const d = describing;
     return `<p class="field-note" role="status">Pobieram opisy z Open Library… ${d.done} z ${d.total}${d.found ? `, pobrane: ${d.found}` : ''}.</p>`;
   }
   const r = descriptionsResult;
   const result = r
-    ? `<p class="field-note" role="status">${r.total ? [`Pobrane opisy: ${r.found}`, r.none ? `Open Library nie ma opisu: ${r.none}` : '', r.failed ? `bez odpowiedzi z Open Library: ${r.failed}` : ''].filter(Boolean).join('; ') : 'Nie było czego pobierać'}.</p>`
+    ? `<p class="field-note" role="status">${[`Pobrane opisy: ${r.found}`, r.none ? `Open Library nie ma opisu: ${r.none}` : '', r.failed ? `bez odpowiedzi: ${r.failed}` : ''].filter(Boolean).join('; ')}.</p>`
     : '';
-  return `${result}<p>${missing ? `Bez opisu: ${missing} ${plural(missing, 'książka', 'książki', 'książek')}.` : 'Nie ma książek bez opisu.'}</p>
-    ${missing ? '<div class="row"><button class="btn" type="button" data-action="describe-books">Pobierz opisy z Open Library</button></div>' : ''}`;
+  const missing = doc.items.filter(S.describable).length;
+  if (!missing) return result;
+  return `${result}<div class="row describe-row"><span>Bez opisu: ${missing} ${plural(missing, 'książka', 'książki', 'książek')}</span>
+      <button class="btn small" type="button" data-action="describe-books">Pobierz z Open Library</button></div>
+    <p class="field-note">Do Open Library trafią ich tytuły i autorzy.</p>`;
 }
 
 // Only the progress changes, so the rest of the settings stays as it is.
 function renderDescribing() {
   const box = document.getElementById('describing');
-  if (box) box.innerHTML = describingHtml(doc.items.filter(S.describable).length);
+  if (box) box.innerHTML = describingHtml();
   else render();
 }
 
@@ -1618,8 +1613,6 @@ function closeSheet() {
 // ---------- settings ----------
 
 function settingsView() {
-  const base = new URL('./', location.href).href;
-  const bookmarklet = `javascript:(()=>{window.open('${base}?url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'doczytania')})()`;
   const tags = S.tagCounts(doc.items);
   return `<header class="bar">
       <button class="icon-btn" type="button" data-action="back" aria-label="Wróć">${ICON.back}</button>
@@ -1629,28 +1622,50 @@ function settingsView() {
     ${notices()}
     ${syncSection()}
     ${skinSection()}
-    ${shelvesSection()}
-    ${SKIN ? libreriaSection() : `<section>
-      <h2>Dodawanie linków</h2>
-      <p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), a potem w dowolnej aplikacji wybierz „Udostępnij” → Doczytania.</p>
-      <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
-      <p><strong>Książki:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki”. Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Nad wynikami wybierasz język wydania spośród języków ustawionych niżej.</p>
-      <p><strong>Polecane książki</strong> (gwiazdki u góry, gdy na liście są książki): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i tych samych autorów. „Podobne książki” w edycji książki szuka podobnych do niej. Odrzuconej krzyżykiem książki aplikacja więcej nie poleci. Z kluczem API (niżej, „Model językowy”) książki może dobierać model językowy: Mistral albo Claude.</p>
-      <p><strong>PDF:</strong> udostępnij plik do Doczytań, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę. Plik trafia do repozytorium z danymi, więc potrzebna jest synchronizacja. GitHub zamienia go na tekst, który dobrze się czyta na telefonie (przycisk „Czytaj”), z rysunkami i tabelami jako obrazkami. Tak samo z linkami do PDF-ów i arXiv oraz ze stronami, które nie mają wersji na telefon.</p>
-    </section>`}
     ${booksSection()}
-    ${descriptionsSection()}
     ${llmSection()}
+    ${shelvesSection()}
     ${tags.length ? tagsSection(tags) : ''}
-    <section>
-      <h2>Kopia</h2>
-      <div class="row">
-        <button class="btn" type="button" data-action="export">Pobierz</button>
-        <button class="btn" type="button" data-action="pick-import">Wczytaj</button>
-      </div>
-      ${ui.importMsg ? `<p class="field-note" role="status">${esc(ui.importMsg)}</p>` : ''}
-    </section>
+    ${helpSection()}
     <p class="version">${APP_NAME} ${VERSION} · ${SKIN ? `książek: ${listItems().length}` : `linków: ${doc.items.length}`} · <a href="https://github.com/gchrupala/doczytania" target="_blank" rel="noopener">kod</a></p>`;
+}
+
+// Parts of the settings that fold: closed (or open) as given, then as the
+// reader left them until the app is opened anew (ui.folds).
+function foldOpen(id, byDefault) {
+  return (ui.folds.has(id) ? ui.folds.get(id) : byDefault) ? ' open' : '';
+}
+function foldSection(id, title, body, byDefault = false) {
+  return `<section class="fold"><details data-fold="${id}"${foldOpen(id, byDefault)}>
+      <summary><h2>${title}</h2></summary>
+      ${body}
+    </details></section>`;
+}
+app.addEventListener('toggle', (e) => e.target.dataset?.fold && ui.folds.set(e.target.dataset.fold, e.target.open), true);
+
+// How to add links and books, open while the list is empty.
+function helpSection() {
+  if (SKIN) {
+    return foldSection(
+      'help',
+      'Jak to działa',
+      `<p><strong>Dodawanie:</strong> tytuł albo autor w polu wyszukiwania i „Szukaj książki” (albo Enter); wpisane słowa trafiają do Open Library dopiero wtedy. Można też wkleić link do książki, np. z Lubimyczytać albo Goodreads.</p>
+      <p><strong>Polecane</strong> (gwiazdki u góry): książki podobne do tych, które oceniasz najwyżej; niska ocena odsuwa podobne, krzyżyk odrzuca na dobre. Do jednej książki: „Podobne książki” w jej edycji.</p>
+      <p>Libreria to Doczytania z samymi książkami: te same dane i synchronizacja. Wszystkie linki wrócą w wyglądzie Doczytania.</p>`,
+      !doc.items.length,
+    );
+  }
+  const base = new URL('./', location.href).href;
+  const bookmarklet = `javascript:(()=>{window.open('${base}?url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'doczytania')})()`;
+  return foldSection(
+    'help',
+    'Jak dodawać',
+    `<p><strong>Telefon:</strong> zainstaluj aplikację (Chrome → ⋮ → „Zainstaluj aplikację”), potem w dowolnej aplikacji „Udostępnij” → Doczytania.</p>
+      <p><strong>Komputer:</strong> przeciągnij <a class="btn small bookmarklet" href="${esc(bookmarklet)}" data-action="bookmarklet">+ Doczytania</a> na pasek zakładek albo wklej link w pole wyszukiwania.</p>
+      <p><strong>Książki:</strong> tytuł albo autor w polu wyszukiwania i „Szukaj książki”; wpisane słowa trafiają do Open Library dopiero wtedy. Gwiazdki u góry: książki podobne do Twoich.</p>
+      <p><strong>PDF:</strong> udostępnij plik, dodaj go przyciskiem z kartką u góry listy albo przeciągnij na listę (potrzebna synchronizacja). GitHub zrobi z niego tekst do czytania na telefonie, tak samo z linków do PDF-ów, arXiv i stron bez wersji na telefon.</p>`,
+    !doc.items.length,
+  );
 }
 
 // The language model for recommendations: the provider, the key, checked
@@ -1665,25 +1680,35 @@ function llmSection() {
     S.llmModels(provider)
       .map((m) => `<option value="${m.id}"${m.id === value ? ' selected' : ''}>${esc(m.name + (LLM_NOTES[m.id] ?? ''))}</option>`)
       .join('');
-  const head = `<h2>Model językowy</h2>
-      <p>Polecane książki może dobierać też model językowy z Twoim kluczem API: Mistral (Mistral AI) albo Claude (Anthropic). Lepiej niż tematy z Open Library rozumie, co łączy książki. Każde szukanie kosztuje: z Mistralem i Claude Haiku zwykle ułamek centa, z Claude Opus kilka centów; koszt widać pod wynikami.</p>`;
-  const note = `<p class="field-note">Klucz zostaje na tym urządzeniu: nie trafia do danych, kopii ani synchronizacji. Ustaw na koncie u dostawcy limit wydatków. Do dostawcy trafiają tylko tytuły, autorzy, oceny i stan wybranych książek, bez notatek i bez książek z tagiem #prywatne, i dopiero po naciśnięciu „Znajdź”. Przy włączonej synchronizacji każde zapytanie i odpowiedź modelu (bez klucza) zapisują się w repozytorium z danymi, w folderze <code>${esc(syncConfig?.person ?? 'osoba')}/doczytania-llm/</code>.</p>`;
+  // One model of a provider needs no choosing.
+  const modelField = (provider, value, attrs) =>
+    S.llmModels(provider).length > 1
+      ? `<label for="llm-model">Model</label>
+        <select id="llm-model"${attrs}>${options(provider, value)}</select>`
+      : `<input type="hidden" id="llm-model" value="${esc(S.llmModels(provider)[0].id)}">`;
+  const about = `Każde szukanie kosztuje: z Mistralem i Claude Haiku zwykle ułamek centa, z Claude Opus kilka centów; koszt widać pod wynikami. Ustaw na koncie u dostawcy limit wydatków. Do dostawcy trafiają tylko tytuły, autorzy, oceny i stan wybranych książek, bez notatek i bez książek z tagiem #prywatne, i dopiero po naciśnięciu „Znajdź”. Klucz nie trafia do danych, kopii ani synchronizacji. Przy włączonej synchronizacji każde zapytanie i odpowiedź modelu (bez klucza) zapisują się w repozytorium z danymi, w <code>${esc(syncConfig?.person ?? 'osoba')}/doczytania-llm/</code>.`;
   if (llm) {
-    return `<section>${head}
-      <div class="edit llm-edit">
-        <p>Klucz ${esc(llmWho().name)} zapisany (…${esc(llm.key.slice(-4))}).</p>
-        <label for="llm-model">Model</label>
-        <select id="llm-model" data-llm="model">${options(llm.provider, llm.model)}</select>
-      </div>
+    const one = S.llmModels(llm.provider).length === 1;
+    return `<section>
+      <h2>Model językowy</h2>
+      <p>Polecane książki dobiera też ${esc(one ? llmModelName(llm.model) : llmWho().model)} (${esc(llmWho().name)}). Klucz …${esc(llm.key.slice(-4))} zostaje na tym urządzeniu.</p>
+      ${one ? '' : `<div class="edit llm-edit">${modelField(llm.provider, llm.model, ' data-llm="model"')}</div>`}
       <div class="row">
-        <button class="btn${ui.confirmLlmForget ? ' danger' : ''}" type="button" data-action="llm-forget">${ui.confirmLlmForget ? 'Na pewno?' : 'Usuń klucz'}</button>
+        <button class="btn small${ui.confirmLlmForget ? ' danger' : ''}" type="button" data-action="llm-forget">${ui.confirmLlmForget ? 'Na pewno?' : 'Usuń klucz'}</button>
       </div>
-      ${note}
+      <details class="more" data-fold="llm-more"${foldOpen('llm-more', false)}>
+        <summary>Koszt i co trafia do dostawcy</summary>
+        <p class="field-note">${about}</p>
+      </details>
     </section>`;
   }
   const provider = S.LLM_PROVIDERS[ui.llmProvider] ? ui.llmProvider : LLM_PROVIDER_ORDER[0];
   const who = S.LLM_PROVIDERS[provider];
-  return `<section>${head}
+  return `<section>
+      <h2>Model językowy</h2>
+      <p class="field-note">Polecane książki może dobierać też Mistral albo Claude z Twoim kluczem API. Lepiej niż tematy z Open Library rozumie, co łączy książki.</p>
+      <details class="more" data-fold="llm-key"${foldOpen('llm-key', Boolean(ui.llmError || ui.llmChecking || ui.llmKey))}>
+      <summary>Dodaj klucz API</summary>
       <form id="llm-form" class="edit llm-edit" novalidate>
         <label for="llm-provider">Dostawca</label>
         <select id="llm-provider" data-llm="provider">${LLM_PROVIDER_ORDER.map(
@@ -1691,36 +1716,23 @@ function llmSection() {
         ).join('')}</select>
         <label for="llm-key">Klucz API ${esc(who.name)} <a class="label-link" href="${who.keys}" target="_blank" rel="noopener">utwórz</a></label>
         <input id="llm-key" class="token" type="text" placeholder="${provider === 'anthropic' ? 'sk-ant-…' : ''}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(ui.llmKey ?? '')}">
-        <label for="llm-model">Model</label>
-        <select id="llm-model">${options(provider, ui.llmModel ?? S.llmModels(provider)[0].id)}</select>
+        ${modelField(provider, ui.llmModel ?? S.llmModels(provider)[0].id, '')}
         ${ui.llmError ? `<p class="error" role="alert">${esc(ui.llmError)}</p>` : ''}
         <button class="btn primary wide" type="submit"${ui.llmChecking ? ' disabled' : ''}>${ui.llmChecking ? 'Sprawdzam klucz…' : 'Zapisz'}</button>
       </form>
-      ${note}
+      <p class="field-note">Klucz zostaje na tym urządzeniu. ${about}</p>
+      </details>
     </section>`;
 }
 
 // The look of the app on this device: Doczytania or Libreria.
 function skinSection() {
-  const option = (value, title, about) =>
-    `<label class="skin-option"><input type="radio" name="skin" value="${value}"${SKIN === value ? ' checked' : ''}>
-      <span><strong>${title}</strong><br><span class="field-note">${about}</span></span></label>`;
+  const option = (value, title) =>
+    `<label><input type="radio" name="skin" value="${value}"${SKIN === value ? ' checked' : ''}> ${title}</label>`;
   return `<section>
       <h2>Wygląd</h2>
-      <div class="skin-options" role="radiogroup" aria-label="Wygląd">
-        ${option('', 'Doczytania', 'Wszystkie linki: artykuły, PDF-y, wideo, książki.')}
-        ${option('libreria', 'Libreria', 'Tylko książki, z polecaniem podobnych. Mięta, beż i złoto, krój EB Garamond.')}
-      </div>
-      <p class="field-note">Na tym urządzeniu. Dane, synchronizacja i półki są te same.</p>
-    </section>`;
-}
-
-function libreriaSection() {
-  return `<section>
-      <h2>Libreria</h2>
-      <p><strong>Dodawanie:</strong> wpisz w pole wyszukiwania tytuł albo autora i naciśnij „Szukaj książki” (albo Enter). Wyniki, z okładką i rokiem, pochodzą z Open Library; to, co wpiszesz, trafia tam dopiero po naciśnięciu przycisku. Link do książki (np. z Lubimyczytać albo Goodreads) też możesz wkleić w to pole.</p>
-      <p><strong>Polecane</strong> (gwiazdki u góry): książki z Open Library podobne do Twoich, o tym samym co te, które oceniasz najwyżej, i ich autorów. Niska ocena odsuwa podobne książki. Odrzuconą krzyżykiem książkę aplikacja więcej nie poleci, także na innych urządzeniach. Polecenia do jednej książki: „Podobne książki” w jej edycji. Z kluczem API (niżej, „Model językowy”) książki może dobierać model językowy: Mistral albo Claude.</p>
-      <p>Libreria to Doczytania w innej szacie: te same dane i ta sama synchronizacja, tylko książki. Wszystkie linki wrócą po wybraniu wyglądu Doczytania wyżej.</p>
+      <div class="segmented" role="radiogroup" aria-label="Wygląd">${option('', 'Doczytania')}${option('libreria', 'Libreria')}</div>
+      <p class="field-note">Libreria pokazuje tylko książki. Na tym urządzeniu; dane te same.</p>
     </section>`;
 }
 
@@ -1755,18 +1767,20 @@ function shelvesSection() {
     const help = c.publishError === 'forbidden' || c.publishError === 'notFound' ? TOKEN_HELP : '';
     state = `<p class="error" role="alert">${esc((PUBLISH_ERRORS[c.publishError] ?? PUBLISH_ERRORS.bad).replace('{repo}', repo))}${help}</p>`;
   } else if (c.publishedAt && (anyPublic || c.publishedHash)) {
-    state = `<p class="field-note" role="status">Opublikowano ${esc(ago(c.publishedAt))}. Strona półki pokazuje zmiany po kilku minutach.</p>`;
+    state = `<span role="status">Opublikowano ${esc(ago(c.publishedAt))}; strona półki pokazuje zmiany po kilku minutach.</span>`;
   }
   const repoLine = c && (anyPublic || repo !== DEFAULT_SHELF_REPO)
-    ? `<p class="field-note">Publiczne pliki półek: ${esc(repo)}, gałąź <code>shelves</code>. <button type="button" class="link" data-action="shelf-repo">Zmień</button></p>`
+    ? `Pliki półek: ${esc(repo)}, gałąź <code>shelves</code> (<button type="button" class="link" data-action="shelf-repo">zmień</button>).`
     : '';
+  // An error stands alone; a note and the place of the files go in one line.
+  if (state && !state.startsWith('<p')) state = `<p class="field-note">${state} ${repoLine}</p>`;
+  else if (repoLine) state += `<p class="field-note">${repoLine}</p>`;
   return `<section>
     <h2>Półki</h2>
-    <p class="field-note">Półka to wybrane linki, np. przeczytane książki. Publiczną półkę zobaczy każdy, kto ma do niej link, bez logowania. Linki z tagiem <code>#${S.PRIVATE_TAG}</code> nie trafiają na żadną półkę.</p>
+    <p class="field-note">Wybrane linki, np. przeczytane książki. Publiczną widzi każdy, kto ma link. Bez linków z <code>#${S.PRIVATE_TAG}</code>.</p>
     ${rows ? `<ul class="shelf-list">${rows}</ul>` : ''}
-    ${ui.shelfEdit === 'new' ? shelfForm(null) : `<div class="row"><button class="btn" type="button" data-action="shelf-new">Dodaj półkę</button></div>`}
+    ${ui.shelfEdit === 'new' ? shelfForm(null) : `<div class="row"><button class="btn small" type="button" data-action="shelf-new">Dodaj półkę</button></div>`}
     ${state}
-    ${repoLine}
   </section>`;
 }
 
@@ -1783,13 +1797,12 @@ function shelfRow(shelf) {
     .join(' · ');
   const url = shelfUrl(shelf);
   return `<li class="shelf">
-    <div class="shelf-name"><strong>${esc(shelf.name)}</strong> <span class="count">${esc(countText(n, shelf.kind))}</span></div>
-    <p class="field-note">${esc(summary)}</p>
-    ${url ? `<a class="shelf-link" href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, ''))}</a>` : ''}
-    <div class="row">
+    <div class="shelf-head">
+      <div class="shelf-name"><strong>${esc(shelf.name)}</strong> <span class="count">${esc(countText(n, shelf.kind))}</span></div>
       <button class="btn small" type="button" data-action="shelf-edit" data-value="${esc(shelf.id)}">Zmień</button>
-      ${url ? `<button class="btn small" type="button" data-action="shelf-copy" data-value="${esc(url)}">Kopiuj link</button>` : ''}
     </div>
+    <p class="field-note">${esc(summary)}</p>
+    ${url ? `<p class="shelf-url"><a class="shelf-link" href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, ''))}</a> <button class="link" type="button" data-action="shelf-copy" data-value="${esc(url)}">Kopiuj</button></p>` : ''}
   </li>`;
 }
 
@@ -1876,42 +1889,44 @@ function booksSection() {
     .map((c) => [c, langName(c)])
     .sort((a, b) => collator.compare(a[1], b[1]));
   return `<section>
-    <h2>Języki książek</h2>
-    <p class="field-note">Języki, w których czytasz. Przy wynikach z Open Library możesz wybrać jeden z nich, żeby zobaczyć wydanie w tym języku (tytuł, okładkę, ISBN), jeśli takie jest. Ustawienie dotyczy tego urządzenia.</p>
-    ${chosen ? `<div class="chips lang-list">${chosen}</div>` : ''}
-    <select id="lang-add" class="lang-add" aria-label="Dodaj język"><option value="">Dodaj język…</option>${rest
+    <h2>Książki</h2>
+    <div class="chips lang-list" role="group" aria-label="Języki, w których czytasz">${chosen}<select id="lang-add" class="lang-add" aria-label="Dodaj język"><option value="">+ język</option>${rest
       .map(([c, name]) => `<option value="${c}">${esc(name)}</option>`)
-      .join('')}</select>
+      .join('')}</select></div>
+    <p class="field-note">Języki wydań do wyboru przy wynikach z Open Library (na tym urządzeniu).</p>
+    <div id="describing">${describingHtml()}</div>
   </section>`;
 }
 
 function tagsSection(tags) {
-  return `<section>
-    <h2>Tagi</h2>
-    <ul class="tag-list">${tags
+  return foldSection(
+    'tags',
+    `Tagi <span class="count">${tags.length}</span>`,
+    `<ul class="tag-list">${tags
       .map(
         ([t, n]) => `<li><span>#${esc(t)} <span class="count">${n}</span></span>
         <span class="row"><button class="btn small" type="button" data-action="rename-tag" data-value="${esc(t)}">Zmień</button>
         <button class="btn small" type="button" data-action="remove-tag" data-value="${esc(t)}">Usuń</button></span></li>`,
       )
-      .join('')}</ul>
-  </section>`;
+      .join('')}</ul>`,
+  );
 }
 
 function syncSection() {
   const c = syncConfig;
   const error = c ? c.error : ui.syncError;
   const errorHtml = error ? `<p class="error" role="alert">${esc(SYNC_ERRORS[error] ?? SYNC_ERRORS.bad)}</p>` : '';
-  const head = '<h2>Synchronizacja</h2>';
+  const head = '<h2>Synchronizacja i kopia</h2>';
   if (c) {
     const status = sync.busy ? 'Synchronizuję…' : c.lastSyncAt ? `Ostatnio ${ago(c.lastSyncAt)}` : 'Jeszcze nie';
     return `<section>${head}
       <p>${esc(c.repo)} · ${esc(c.person)}<br><span class="field-note" role="status">${esc(status)}</span></p>
       ${errorHtml}
       <div class="row">
-        <button class="btn" type="button" data-action="sync-now"${sync.busy ? ' disabled' : ''}>Synchronizuj</button>
-        <button class="btn${ui.confirmDisconnect ? ' danger' : ''}" type="button" data-action="sync-off">${ui.confirmDisconnect ? 'Na pewno?' : 'Odłącz'}</button>
+        <button class="btn small" type="button" data-action="sync-now"${sync.busy ? ' disabled' : ''}>Synchronizuj</button>
+        <button class="btn small${ui.confirmDisconnect ? ' danger' : ''}" type="button" data-action="sync-off">${ui.confirmDisconnect ? 'Na pewno?' : 'Odłącz'}</button>
       </div>
+      ${backupHtml()}
     </section>`;
   }
   return `<section>${head}
@@ -1926,7 +1941,14 @@ function syncSection() {
       ${errorHtml}
       <button class="btn primary wide" type="submit"${ui.syncConnecting ? ' disabled' : ''}>${ui.syncConnecting ? 'Łączę…' : 'Połącz'}</button>
     </form>
+    ${backupHtml()}
   </section>`;
+}
+
+// A copy of the data in a file, with or without the sync.
+function backupHtml() {
+  return `<p class="field-note backup">Kopia w pliku: <button class="link" type="button" data-action="export">pobierz</button> · <button class="link" type="button" data-action="pick-import">wczytaj</button></p>
+    ${ui.importMsg ? `<p class="field-note" role="status">${esc(ui.importMsg)}</p>` : ''}`;
 }
 
 // ---------- toast ----------

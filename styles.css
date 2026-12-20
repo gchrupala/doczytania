@@ -726,15 +726,118 @@ p.stars {
 /* ---------- settings ---------- */
 
 section {
-  margin: 8px 0 20px;
-  padding: 4px 18px 18px;
+  margin: 8px 0 12px;
+  padding: 2px 16px 14px;
   border-radius: var(--radius);
   background: var(--surface);
 }
 
 section h2 {
-  margin: 14px 0 8px;
+  margin: 12px 0 6px;
   font: 700 1.15rem var(--serif);
+}
+
+/* A part of the settings that folds: the heading opens it. */
+section.fold {
+  padding-bottom: 2px;
+}
+
+section.fold details[open] {
+  padding-bottom: 12px;
+}
+
+details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  cursor: pointer;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+details > summary::after {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 0.15s;
+}
+
+details[open] > summary::after {
+  transform: rotate(225deg) translateY(-2px);
+}
+
+section.fold summary h2 {
+  margin: 12px 0;
+}
+
+section h2 .count {
+  color: var(--muted);
+  font: 400 0.9rem var(--sans);
+}
+
+/* "More": a short line that opens a note. */
+details.more {
+  margin-top: 10px;
+}
+
+details.more > summary {
+  display: inline-flex;
+  color: var(--accent);
+  font-size: 0.9rem;
+}
+
+details.more > summary::after {
+  margin-left: 2px;
+  border-color: var(--accent);
+}
+
+/* The look: two choices in one row. */
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.segmented label {
+  padding: 6px 16px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.segmented input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.segmented label:has(input:checked) {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.segmented label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.backup {
+  margin-top: 12px;
+}
+
+.describe-row {
+  align-items: center;
+  margin-top: 12px;
 }
 
 section h3 {
@@ -1074,6 +1177,23 @@ body.dropping main {
   margin: 2px 0 0;
 }
 
+.shelf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shelf-url {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+}
+
+.shelf-url .shelf-link {
+  display: inline;
+  margin: 0;
+}
+
 .shelf-link {
   display: block;
   margin-top: 4px;
@@ -1144,45 +1264,16 @@ body.dropping main {
 
 .lang-list {
   flex-wrap: wrap;
+  align-items: center;
 }
 
 .lang-add {
-  margin-top: 10px;
-  padding: 8px 12px;
+  width: 7.5em;
+  padding: 4px 8px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 999px;
   background: var(--bg);
-  font-size: 1rem;
-}
-
-/* ---------- look (Doczytania or Libreria) ---------- */
-
-.skin-options {
-  display: grid;
-  gap: 8px;
-}
-
-.skin-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  cursor: pointer;
-}
-
-.skin-option:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.skin-option input {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  margin: 2px 0 0;
-  accent-color: var(--accent);
+  font-size: 0.9rem;
 }
 
 /* ---------- recommended books ---------- */
