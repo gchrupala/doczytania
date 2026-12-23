@@ -21,7 +21,7 @@ import {
 
 // Shown at the bottom of the settings: the same as VERSION in sw.js, the
 // version of the app files (test/site.test.js checks).
-const VERSION = '49';
+const VERSION = '50';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -1010,10 +1010,18 @@ async function fetchDescription(item, signal) {
   return text;
 }
 
-// The description of a book just added, in the background.
-async function describeAdded(id) {
+// The description of a book just added, in the background. Open Library is
+// sometimes slow or does not answer: asked again later while the app is
+// open (and when it is online again). Without a description there the data
+// repository's Action looks for one on Goodreads, by the book's ISBN.
+const DESCRIBE_AGAIN = [60000, 300000];
+async function describeAdded(id, tries = 0) {
   const item = doc.items.find((i) => i.id === id);
-  if (!item || !S.describable(item) || navigator.onLine === false) return;
+  if (!item || !S.describable(item)) return;
+  if (navigator.onLine === false) {
+    window.addEventListener('online', () => describeAdded(id, tries), { once: true });
+    return;
+  }
   try {
     const text = await fetchDescription(item, new AbortController().signal);
     if (S.setDescription(doc, id, text, Date.now())) {
@@ -1021,7 +1029,7 @@ async function describeAdded(id) {
       if (ui.view === 'list' && !ui.editId) renderResults();
     }
   } catch {
-    // Settings → "Książki" asks again.
+    if (tries < DESCRIBE_AGAIN.length) setTimeout(() => describeAdded(id, tries + 1), DESCRIBE_AGAIN[tries]);
   }
 }
 
