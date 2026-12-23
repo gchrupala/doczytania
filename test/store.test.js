@@ -891,6 +891,13 @@ test('books imported with only facts or a cut-off description get one, and keep 
   assert.equal(S.parseWorkDescription(edition), '');
   assert.equal(S.parseWorkDescription({ ...edition, description: { type: '/type/text', value: 'Of the edition.' } }), 'Of the edition.');
   for (const bad of [null, {}, { works: [] }, { works: [{ key: '/authors/OL1A' }] }, { works: 'x' }]) assert.equal(S.editionWorkUrl(bad), null);
+  // An edition with the ISBN is the book only with its title (Open Library has wrong ISBNs).
+  assert.equal(S.sameTitle("Einstein's Clocks, Poincare's Maps", "Einstein's Clocks and Poincaré's Maps: Empires of Time"), true);
+  assert.equal(S.sameTitle('The knowledge machine', 'The Knowledge Machine: How Irrationality Created Modern Science'), true);
+  assert.equal(S.sameTitle('Jadąc do Babadag', 'Jadac do Babadag'), true);
+  assert.equal(S.sameTitle('Danubio', 'Cuentos de los hermanos Grimm'), false);
+  assert.equal(S.sameTitle('', 'Danubio'), false);
+  assert.equal(S.sameTitle(undefined, 'Danubio'), false);
 
   // Every work of the same title and author, its own first: one book is often several works.
   const lalka = S.addItem(doc, { url: 'https://openlibrary.org/works/OL3W', title: 'Lalka', kind: 'book' }, min(20), rnd).item;

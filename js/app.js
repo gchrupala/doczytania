@@ -21,7 +21,7 @@ import {
 
 // Shown at the bottom of the settings: the same as VERSION in sw.js, the
 // version of the app files (test/site.test.js checks).
-const VERSION = '50';
+const VERSION = '51';
 
 const KIND_ONE = {
   article: 'Artykuł',
@@ -984,7 +984,8 @@ let describing = null; // { done, total, found, none, failed, stop } while the b
 let descriptionsResult = null; // the same when it is over
 
 // The description of a book in Open Library: of its work, else of the
-// edition with its ISBN or that edition's work, else of a work of the same
+// edition with its ISBN (when its title is the book's) or that edition's
+// work, else of a work of the same
 // title and author ('' when none has one). Throws when Open Library does
 // not answer.
 async function fetchDescription(item, signal) {
@@ -998,7 +999,9 @@ async function fetchDescription(item, signal) {
   const isbn = !text && S.isbnJsonUrl(item);
   if (isbn) {
     const edition = await getJson(isbn, signal, true, true);
-    text = (await ofWork(S.editionWorkUrl(edition))) || S.parseWorkDescription(edition);
+    if (edition && S.sameTitle(edition.title, S.titleOf(item))) {
+      text = (await ofWork(S.editionWorkUrl(edition))) || S.parseWorkDescription(edition);
+    }
   }
   const search = !text && S.subjectLookupUrl(item);
   if (search) {

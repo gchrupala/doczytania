@@ -959,6 +959,25 @@ export function isbnJsonUrl(item) {
   return /^(\d{9}[\dX]|\d{13})$/.test(isbn) ? `${OPEN_LIBRARY}/isbn/${isbn}.json` : null;
 }
 
+// Whether two titles name the same book: most words of the shorter one
+// (without its subtitle) in the other: "Einstein's Clocks, Poincare's Maps"
+// and "Einstein's Clocks and Poincaré's Maps: Empires of Time". An ISBN may
+// be another book's: Open Library has "Danubio" by Magris with the ISBN of
+// Grimm's tales. As same_title in the data repository's Action.
+const titleWords = (t) =>
+  new Set(
+    fold(t)
+      .split(/\s*[:([]/)[0]
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((w) => w.length > 1),
+  );
+export function sameTitle(a, b) {
+  const x = titleWords(a);
+  const y = titleWords(b);
+  const common = [...x].filter((w) => y.has(w)).length;
+  return x.size > 0 && y.size > 0 && common >= 0.6 * Math.min(x.size, y.size);
+}
+
 // The work of that edition as JSON, or null.
 export function editionWorkUrl(json) {
   const key = isObj(json) && Array.isArray(json.works) && isObj(json.works[0]) ? json.works[0].key : '';
